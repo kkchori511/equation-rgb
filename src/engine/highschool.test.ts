@@ -1,0 +1,87 @@
+import { describe, it, expect } from 'vitest'
+import {
+  SUBJECTS,
+  TOTAL_HS_TEMPLATES,
+  TOTAL_HS_VARIANTS,
+  generateHighSchoolPuzzle,
+  getAllCurriculumInstances,
+  getHighSchoolKeyGroups,
+  validateHighSchoolSyntax,
+} from './highschool'
+
+describe('2022 curriculum high school math engine', () => {
+  it('loads all 7 official 2022 revised curriculum subjects', () => {
+    expect(SUBJECTS.length).toBe(7)
+    expect(SUBJECTS.map((s) => s.id)).toEqual([
+      'common-1',
+      'common-2',
+      'algebra',
+      'calculus-1',
+      'probability',
+      'calculus-2',
+      'geometry',
+    ])
+    expect(TOTAL_HS_TEMPLATES).toBeGreaterThanOrEqual(70)
+    expect(TOTAL_HS_VARIANTS).toBeGreaterThanOrEqual(1000)
+  })
+
+  it('generates valid token puzzles where every token is present in the subject keypad', () => {
+    let seed = 1337
+    const rng = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 0x100000000
+    }
+
+    for (const sub of SUBJECTS) {
+      const allowed = new Set(getHighSchoolKeyGroups(sub.id).flatMap((g) => g.tokens))
+      for (let i = 0; i < 20; i++) {
+        const puzzle = generateHighSchoolPuzzle(sub.id, rng)
+        expect(puzzle.subject).toBe(sub.id)
+        expect(puzzle.tokens.length).toBeGreaterThanOrEqual(9)
+        expect(puzzle.tokens.length).toBeLessThanOrEqual(13)
+        for (const tok of puzzle.tokens) {
+          expect(allowed.has(tok)).toBe(true)
+        }
+        if (puzzle.given) {
+          expect(puzzle.given).not.toMatch(/\{[a-zA-Z0-9_]+\}/)
+        }
+        expect(puzzle.explanation).toBeTruthy()
+      }
+    }
+  })
+
+  it('supports exactLength filtering for fair 1:1 duels across every subject', () => {
+    for (const sub of SUBJECTS) {
+      for (const len of sub.availableTokenLengths) {
+        const p = generateHighSchoolPuzzle(sub.id, Math.random, undefined, len)
+        expect(p.subject).toBe(sub.id)
+        expect(p.tokens.length).toBe(len)
+      }
+    }
+  })
+
+  it('validates all 1,370 pre-verified curriculum equations and rejects junk syntax', () => {
+    const all = getAllCurriculumInstances()
+    expect(all.length).toBeGreaterThanOrEqual(1300)
+    for (const item of all) {
+      const res = validateHighSchoolSyntax(item.tokens, item.subject, item.tokens.length)
+      expect(res.valid, `${item.id}: ${item.tokens.join(' ')} -> ${res.reason ?? ''}`).toBe(true)
+    }
+
+    // Junk expressions must be rejected
+    expect(validateHighSchoolSyntax([...'+++===123'], 'common-1').valid).toBe(false)
+    expect(validateHighSchoolSyntax([...'()=123456'], 'common-1').valid).toBe(false)
+    expect(validateHighSchoolSyntax([...'=x+123456'], 'common-1').valid).toBe(false)
+    expect(validateHighSchoolSyntax([...'x/0+1=234'], 'common-1').valid).toBe(false)
+    expect(validateHighSchoolSyntax(['(', 'x', '+', '1', '=', '2', '3', '4', '5'], 'common-1').valid).toBe(false)
+    expect(validateHighSchoolSyntax([...'07+x=1234'], 'common-1').valid).toBe(false)
+  })
+
+  it('supports all-subject random mode covering multiple subjects', () => {
+    const seen = new Set<string>()
+    for (let i = 0; i < 60; i++) {
+      seen.add(generateHighSchoolPuzzle('all').subject)
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(5)
+  })
+})

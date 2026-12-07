@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title" aria-describedby="desc">
+  <title id="title">수식 신호등 앱 아이콘</title><desc id="desc">초록 등호, 노랑 합 기호, 빨강 파이 기호로 이루어진 아크릴 타일</desc>
+  <defs>
+    <linearGradient id="green" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#E7FFF4"/><stop offset=".37" stop-color="#A7F7CD"/><stop offset="1" stop-color="#58E0A2"/>
+    </linearGradient>
+    <radialGradient id="green-halo">
+      <stop stop-color="#32C68B" stop-opacity=".6"/><stop offset="1" stop-color="#32C68B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="yellow" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FFFCE4"/><stop offset=".37" stop-color="#FFED9E"/><stop offset="1" stop-color="#FFD05E"/>
+    </linearGradient>
+    <radialGradient id="yellow-halo">
+      <stop stop-color="#F0B436" stop-opacity=".6"/><stop offset="1" stop-color="#F0B436" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FFF0F3"/><stop offset=".37" stop-color="#FFC7D0"/><stop offset="1" stop-color="#FF8FA1"/>
+    </linearGradient>
+    <radialGradient id="red-halo">
+      <stop stop-color="#F26B83" stop-opacity=".6"/><stop offset="1" stop-color="#F26B83" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="field" x2=".85" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FEFFFF"/><stop offset="1" stop-color="#E5EDF8"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#243A5D" flood-opacity=".16"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="111" fill="url(#field)" stroke="#D2DDEB" stroke-width="3"/>
+  <circle cx="266" cy="170" r="164" fill="url(#green-halo)"/>
+  <circle cx="172" cy="325" r="143" fill="url(#yellow-halo)"/>
+  <circle cx="343" cy="326" r="141" fill="url(#red-halo)"/>
+  <g filter="url(#shadow)">
+    <rect x="174" y="76" width="164" height="161" rx="43" fill="url(#green)" stroke="#218360" stroke-width="3"/>
+    <rect x="85" y="250" width="164" height="161" rx="43" fill="url(#yellow)" stroke="#AF7923" stroke-width="3"/>
+    <rect x="263" y="250" width="164" height="161" rx="43" fill="url(#red)" stroke="#AD4560" stroke-width="3"/>
+  </g>
+  <g fill="none" stroke="#FFFFFF" stroke-width="5" opacity=".77">
+    <rect x="183" y="85" width="146" height="140" rx="35"/>
+    <rect x="94" y="259" width="146" height="140" rx="35"/>
+    <rect x="272" y="259" width="146" height="140" rx="35"/>
+  </g>
+  <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M223 142h66m-66 28h66" stroke="#0D542F" stroke-width="14"/>
+    <path d="M190 301h-47l25 29-25 30h47" stroke="#684503" stroke-width="12"/>
+    <path d="M316 314h61m-45 1c0 20-3 32-9 42m38-42v34c0 6 5 9 12 7" stroke="#732039" stroke-width="11"/>
+  </g>
+  <path d="M398 83v32m-16-16h32M97 162v20m-10-10h20" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+</svg>

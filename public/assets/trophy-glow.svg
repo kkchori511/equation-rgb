@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 336" role="img" aria-labelledby="title" aria-describedby="desc">
+  <title id="title">우승 트로피</title><desc id="desc">금빛 반투명 컵에 등호가 새겨진 토너먼트 우승 트로피</desc>
+  <defs>
+    <radialGradient id="halo">
+      <stop stop-color="#FFDD78" stop-opacity=".83"/><stop offset="1" stop-color="#FFDD78" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x2=".7" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FFFBE7"/><stop offset=".35" stop-color="#FFE7A5"/><stop offset="1" stop-color="#ECA72B"/>
+    </linearGradient>
+    <linearGradient id="metal" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FFF2C6"/><stop offset="1" stop-color="#D78816"/>
+    </linearGradient>
+    <linearGradient id="base" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#EAF9FF"/><stop offset="1" stop-color="#A5C5DF"/>
+    </linearGradient>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="165%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#AE6B1B" flood-opacity=".26"/>
+    </filter>
+  </defs>
+  <ellipse cx="180" cy="153" rx="172" ry="143" fill="url(#halo)"/>
+  <ellipse cx="180" cy="293" rx="87" ry="12" fill="#8A9FB5" opacity=".2"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M102 93H76c-15 0-21 12-19 25 4 30 24 47 52 49m149-74h26c15 0 21 12 19 25-4 30-24 47-52 49" stroke="url(#metal)" stroke-width="14"/>
+    <path d="M100 94H76c-10 0-14 5-15 15m199-15h25c10 0 14 5 15 15" stroke="#FFF6D7" stroke-width="3"/>
+  </g>
+  <g filter="url(#lift)">
+    <path d="M155 180h50v62q0 13 16 22h-82q16-9 16-22z" fill="url(#metal)" stroke="#C08429" stroke-width="1.5"/>
+    <path d="M98 77q0-11 11-11h142q11 0 11 11v49c0 53-35 87-82 87s-82-34-82-87z" fill="url(#gold)" stroke="#C08429" stroke-width="2"/>
+    <path d="M111 80v44c0 39 23 68 45 74M114 76h131" fill="none" stroke="#FFF" stroke-opacity=".77" stroke-width="4" stroke-linecap="round"/>
+    <rect x="113" y="257" width="134" height="29" rx="11" fill="url(#base)" stroke="#86A7C3" stroke-width="1.5"/>
+    <path d="M125 262h110" stroke="#FFF" stroke-width="2" opacity=".9" stroke-linecap="round"/>
+    <path d="M156 126h48m-48 20h48" stroke="#704509" stroke-width="9" stroke-linecap="round"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <path d="M68 53v26M55 66h26M289 177v22m-11-11h22M290 43v30m-15-15h30" stroke="#E9A43E" stroke-width="3"/>
+    <path d="M44 175l9 12m-8 39 15-5m254-80 12-5" stroke="#6FCDB2" stroke-width="4"/>
+    <path d="M77 225l-5 13m204-13 8 11" stroke="#EC879D" stroke-width="4"/>
+  </g>
+</svg>

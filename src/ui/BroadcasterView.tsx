@@ -1,0 +1,399 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Eye, EyeOff, Trophy, Timer, Users, Radio, Award, LayoutGrid, Rows3 } from 'lucide-react'
+import { aggregateClassStandings } from '../multiplayer/tournament'
+import { resolveSlotPlayerId } from '../multiplayer/useRoom'
+import type { PlayerProgress, RoomState } from '../multiplayer/types'
+import { SignalTile } from './SignalTile'
+import { BracketView } from './BracketView'
+import { VictoryFireworks } from './VictoryFireworks'
+
+interface BroadcasterViewProps {
+  room: RoomState
+  isHost: boolean
+  onToggleReveal?: () => void
+  onStartNextRound?: () => void
+  onEndRound?: () => void
+  onAssignSlot?: (seedSlotId: string, realPlayerId: string | null) => void
+  onStartMatch?: (matchId: string) => void
+  onForceWinner?: (matchId: string, winnerSlotId: string) => void
+  onRematch?: (matchId: string) => void
+}
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
+export function BroadcasterView({
+  room,
+  isHost,
+  onToggleReveal,
+  onStartNextRound,
+  onEndRound,
+  onAssignSlot,
+  onStartMatch,
+  onForceWinner,
+  onRematch,
+}: BroadcasterViewProps) {
+  const [now, setNow] = useState(() => Date.now())
+  const [summaryMode, setSummaryMode] = useState(true)
+  const [dismissedVictoryKey, setDismissedVictoryKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (room.phase !== 'playing') return
+    const id = window.setInterval(() => setNow(Date.now()), 500)
+    return () => window.clearInterval(id)
+  }, [room.phase])
+
+  const remainingSec = useMemo(() => {
+    if (!room.endsAt || room.phase !== 'playing') return room.settings.timeLimitSec
+    return Math.max(0, Math.ceil((room.endsAt - now) / 1000))
+  }, [now, room.endsAt, room.phase, room.settings.timeLimitSec])
+
+  const playerList = useMemo(
+    () =>
+      Object.values(room.players)
+        .filter((p) => p.role === 'player' && !p.isSeedSlot)
+        .sort((a, b) => {
+          if (a.solvedAt && b.solvedAt) return a.solvedAt - b.solvedAt
+          if (a.solvedAt) return -1
+          if (b.solvedAt) return 1
+          return b.totalScore - a.totalScore || b.rows.length - a.rows.length
+        }),
+    [room.players],
+  )
+
+  const solvedCount = useMemo(
+    () => playerList.filter((p) => p.solvedAt !== null).length,
+    [playerList],
+  )
+
+  const classStandings = useMemo(() => aggregateClassStandings(playerList), [playerList])
+
+  const activeMatch = useMemo(() => {
+    if (!room.bracket?.activeMatchId) return null
+    return room.bracket.matches.find((m) => m.id === room.bracket?.activeMatchId) ?? null
+  }, [room.bracket])
+
+  const renderPlayerCard = (p: PlayerProgress, isArena = false, overrideLabel?: string) => {
+    const medal =
+      p.solveRank === 1 ? '🥇' : p.solveRank === 2 ? '🥈' : p.solveRank === 3 ? '🥉' : null
+    const sliceCount = isArena || !summaryMode ? 6 : 2
+    const visibleRows = p.rows.slice(-sliceCount)
+    const tokenLen = room.publicPuzzle?.tokenLength ?? 9
+
+    return (
+      <div
+        key={p.playerId}
+        className={`bc-player-card ${p.solvedAt ? 'bc-solved' : ''} ${!p.connected && !p.isSeedSlot ? 'bc-offline' : ''} ${isArena ? 'bc-arena-card' : ''}`}
+      >
+        <div className="bc-player-head">
+          <div className="bc-player-id">
+            {p.team && <span className="bc-team-chip">{p.team}</span>}
+            <strong>{overrideLabel ?? p.name}</strong>
+            {!p.connected && !p.isSeedSlot && <span className="bc-off-tag">오프라인</span>}
+          </div>
+          <div className="bc-player-stats">
+            {medal && <span className="bc-medal">{medal}</span>}
+            {p.solvedAt ? (
+              <span className="bc-solved-pill">정답 ({p.rows.length}회) +{p.roundScore}</span>
+            ) : (
+              <span className="bc-try-pill">{p.rows.length}회 시도</span>
+            )}
+            <span className="bc-score-pill">{p.totalScore.toLocaleString()}점</span>
+          </div>
+        </div>
+
+        <div className="bc-mini-grid" style={{ ['--cols' as string]: tokenLen }}>
+          {visibleRows.length === 0 ? (
+            <div className="bc-empty-wait">수식 추리 중…</div>
+          ) : (
+            visibleRows.map((r, rIdx) => (
+              <div key={rIdx} className="bc-mini-row">
+                {r.signals.map((sig, cIdx) => (
+                  <SignalTile
+                    key={cIdx}
+                    index={cIdx}
+                    token={r.tokens?.[cIdx]}
+                    signal={sig}
+                    compact
+                    hiddenToken={!room.broadcasterRevealTokens || !r.tokens}
+                  />
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  // Resolve active tournament contestants (real assigned player if assigned, else seed slot)
+  const arenaPlayerA = activeMatch?.playerAId
+    ? room.players[resolveSlotPlayerId(room.players, activeMatch.playerAId) ?? activeMatch.playerAId]
+    : null
+  const arenaPlayerB = activeMatch?.playerBId
+    ? room.players[resolveSlotPlayerId(room.players, activeMatch.playerBId) ?? activeMatch.playerBId]
+    : null
+  const arenaLabelA = activeMatch?.playerAId
+    ? `${room.players[activeMatch.playerAId]?.name ?? ''}${arenaPlayerA && arenaPlayerA.playerId !== activeMatch.playerAId ? ` (${arenaPlayerA.name})` : ''}`
+    : ''
+  const arenaLabelB = activeMatch?.playerBId
+    ? `${room.players[activeMatch.playerBId]?.name ?? ''}${arenaPlayerB && arenaPlayerB.playerId !== activeMatch.playerBId ? ` (${arenaPlayerB.name})` : ''}`
+    : ''
+
+  // Compute celebration payload when a round/match/tournament finishes with a winner
+  const victoryInfo = useMemo(() => {
+    if (room.format === 'tournament' && room.bracket?.championId) {
+      const champSlot = room.players[room.bracket.championId]
+      const assigned = champSlot?.assignedPlayerId ? room.players[champSlot.assignedPlayerId] : null
+      const champName = assigned ? `${champSlot.name} (${assigned.name})` : (champSlot?.name ?? '우승자')
+      return {
+        key: `champ-${room.roomCode}-${room.bracket.championId}`,
+        badge: 'TOURNAMENT CHAMPION',
+        title: `${champName} 최종 우승!`,
+        subtitle: '모든 토너먼트 경기를 제패하며 우승을 차지했습니다!',
+        isGrandChampion: true,
+      }
+    }
+
+    if (room.phase === 'round-result' || room.phase === 'finished') {
+      if (room.format === 'tournament' && room.bracket) {
+        const doneMatches = room.bracket.matches.filter((m) => m.status === 'done' && !m.isBye && m.winnerId)
+        const latest = doneMatches[doneMatches.length - 1]
+        if (latest?.winnerId) {
+          const slot = room.players[latest.winnerId]
+          const assigned = slot?.assignedPlayerId ? room.players[slot.assignedPlayerId] : null
+          const winName = assigned ? `${slot.name} (${assigned.name})` : (slot?.name ?? '승자')
+          return {
+            key: `tmatch-${room.roundId}-${latest.id}-${latest.winnerId}`,
+            badge: 'MATCH WINNER',
+            title: `${winName} 승리!`,
+            subtitle: '다음 라운드에 진출합니다!',
+            isGrandChampion: false,
+          }
+        }
+      }
+
+      if (room.phase === 'finished' && playerList.length > 0) {
+        const top = [...playerList].sort((a, b) => b.totalScore - a.totalScore)[0]
+        if (top && top.totalScore > 0) {
+          return {
+            key: `final-${room.roundId}-${top.playerId}`,
+            badge: 'FINAL CHAMPION',
+            title: `${top.team ? `[${top.team}] ` : ''}${top.name} 최종 우승!`,
+            subtitle: `총 ${top.totalScore.toLocaleString()}점으로 1위를 차지했습니다!`,
+            isGrandChampion: true,
+          }
+        }
+      }
+
+      const firstSolver = playerList.find((p) => p.solveRank === 1)
+      if (firstSolver) {
+        return {
+          key: `round-${room.roundId}-${firstSolver.playerId}`,
+          badge: `ROUND ${room.round} WINNER`,
+          title: `${firstSolver.team ? `[${firstSolver.team}] ` : ''}${firstSolver.name} 승리!`,
+          subtitle: `${firstSolver.rows.length}회 만에 1등 정답 (+${firstSolver.roundScore.toLocaleString()}점)`,
+          isGrandChampion: false,
+        }
+      }
+    }
+    return null
+  }, [playerList, room.bracket, room.format, room.phase, room.players, room.roomCode, room.round, room.roundId])
+
+  return (
+    <div className="broadcaster-stage">
+      {victoryInfo && dismissedVictoryKey !== victoryInfo.key && (
+        <VictoryFireworks
+          eventKey={victoryInfo.key}
+          badge={victoryInfo.badge}
+          title={victoryInfo.title}
+          subtitle={victoryInfo.subtitle}
+          isGrandChampion={victoryInfo.isGrandChampion}
+          onDismiss={() => setDismissedVictoryKey(victoryInfo.key)}
+        />
+      )}
+      {/* Large high-visibility projector header */}
+      <div className="bc-header">
+        <div className="bc-live-badge">
+          <Radio size={18} className="pulse-dot" />
+          <div className="bc-code-hero">
+            <span>방 코드</span>
+            <strong>{room.roomCode}</strong>
+          </div>
+        </div>
+
+        <div className="bc-meta-center">
+          <span className="bc-round-chip">
+            {room.format === 'classroom'
+              ? `라운드 ${room.round} / ${room.settings.totalRounds}`
+              : room.format === 'tournament'
+                ? '토너먼트 대항전'
+                : room.format === 'duel1v1'
+                  ? '1:1 출제 대결'
+                  : '조별전'}
+          </span>
+          {room.publicPuzzle?.unit && (
+            <span className="bc-unit-chip">
+              {room.publicPuzzle.unit} · {room.publicPuzzle.tokenLength}칸
+            </span>
+          )}
+          {room.format !== 'tournament' && (
+            <span className="bc-solved-counter">
+              정답 {solvedCount} / {playerList.length}명
+            </span>
+          )}
+          <span
+            className={`bc-timer-chip bc-timer-lg ${remainingSec <= 20 && room.phase === 'playing' ? 'urgent' : ''}`}
+          >
+            <Timer size={18} /> {formatClock(remainingSec)}
+          </span>
+        </div>
+
+        <div className="bc-controls">
+          {room.format !== 'tournament' && (
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => setSummaryMode((v) => !v)}
+            >
+              {summaryMode ? <Rows3 size={15} /> : <LayoutGrid size={15} />}
+              {summaryMode ? '상세 이력' : '요약 보기'}
+            </button>
+          )}
+          {isHost && onToggleReveal && (
+            <button type="button" className="btn-ghost btn-sm" onClick={onToggleReveal}>
+              {room.broadcasterRevealTokens ? <Eye size={15} /> : <EyeOff size={15} />}
+              {room.broadcasterRevealTokens ? '수식 공개 중' : '신호등만 표시'}
+            </button>
+          )}
+          {isHost && room.phase === 'playing' && onEndRound && (
+            <button type="button" className="btn-warn btn-sm" onClick={onEndRound}>
+              라운드 마감
+            </button>
+          )}
+          {isHost &&
+            (room.phase === 'lobby' || room.phase === 'round-result' || room.phase === 'finished') &&
+            room.format !== 'tournament' &&
+            room.format !== 'classroom' &&
+            onStartNextRound && (
+              <button type="button" className="btn-primary btn-sm" onClick={onStartNextRound}>
+                {room.round === 0
+                  ? '1라운드 시작'
+                  : room.phase === 'finished'
+                    ? '새 라운드 계속'
+                    : '다음 라운드 출제'}
+              </button>
+            )}
+        </div>
+      </div>
+
+      {/* Round Result / Answer Reveal Banner */}
+      {(room.phase === 'round-result' || room.phase === 'finished') && room.revealedAnswer && (
+        <div className="bc-reveal-banner">
+          <div className="bc-reveal-label">
+            <Award size={20} /> 정답 수식 공개
+          </div>
+          <div className="bc-reveal-tiles">
+            {room.revealedAnswer.tokens.map((tok, i) => (
+              <SignalTile key={i} index={i} token={tok} signal="green" />
+            ))}
+          </div>
+          {room.revealedAnswer.explanation && (
+            <p className="bc-reveal-explain">{room.revealedAnswer.explanation}</p>
+          )}
+        </div>
+      )}
+
+      {/* Tournament Arena + Bracket */}
+      {room.format === 'tournament' && room.bracket ? (
+        <div className="bc-tournament-layout">
+          {activeMatch && arenaPlayerA && arenaPlayerB && (
+            <div className="bc-arena">
+              {renderPlayerCard(arenaPlayerA, true, arenaLabelA)}
+              <div className="bc-vs-badge">VS</div>
+              {renderPlayerCard(arenaPlayerB, true, arenaLabelB)}
+            </div>
+          )}
+
+          <BracketView
+            bracket={room.bracket}
+            players={room.players}
+            isHost={isHost}
+            onAssignSlot={onAssignSlot}
+            onStartMatch={onStartMatch}
+            onForceWinner={onForceWinner}
+            onRematch={onRematch}
+          />
+        </div>
+      ) : (
+        /* Classroom / Group / Duel Live Grid + Leaderboards */
+        <div className="bc-classroom-layout">
+          <div className={`bc-boards-grid ${summaryMode ? 'bc-summary-grid' : ''}`}>
+            {playerList.length === 0 ? (
+              <div className="bc-waiting-card">
+                <Users size={36} />
+                <h3>학생들의 입장을 기다리고 있습니다</h3>
+                <p>
+                  학생 화면에서 <strong>방 코드 {room.roomCode}</strong>를 입력해 입장하세요.
+                </p>
+              </div>
+            ) : (
+              playerList.map((p) => renderPlayerCard(p))
+            )}
+          </div>
+
+          <aside className="bc-sidebar">
+            {classStandings.length > 0 && (
+              <div className="bc-rank-card">
+                <h3>
+                  <Trophy size={18} /> 반별 대항전 순위
+                </h3>
+                <ol className="bc-rank-list">
+                  {classStandings.map((st, idx) => (
+                    <li key={st.team} className="bc-rank-item">
+                      <span className="rank-pos">{idx + 1}</span>
+                      <div className="rank-info">
+                        <strong>{st.team}</strong>
+                        <span>
+                          {st.memberCount}명 · 평균 {st.avgScore.toLocaleString()}점
+                        </span>
+                      </div>
+                      <strong className="rank-pts">{st.totalScore.toLocaleString()}</strong>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            <div className="bc-rank-card">
+              <h3>
+                <Award size={18} /> 개인 실시간 순위
+              </h3>
+              <ol className="bc-rank-list">
+                {playerList.slice(0, 12).map((p, idx) => (
+                  <li key={p.playerId} className="bc-rank-item">
+                    <span className="rank-pos">{idx + 1}</span>
+                    <div className="rank-info">
+                      <strong>
+                        {p.team ? `[${p.team}] ` : ''}
+                        {p.name}
+                      </strong>
+                      <span>
+                        {p.solvedAt ? `${p.rows.length}회 정답` : `${p.rows.length}회 진행중`}
+                      </span>
+                    </div>
+                    <strong className="rank-pts">{p.totalScore.toLocaleString()}</strong>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  )
+}

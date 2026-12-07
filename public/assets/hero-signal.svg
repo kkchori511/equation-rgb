@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 456" role="img" aria-labelledby="title" aria-describedby="desc">
+  <title id="title">수식 신호등 아크릴 타일</title><desc id="desc">광택이 있는 세 개의 반투명 초록, 노랑, 빨강 수학 타일이 밝은 격자 위에 떠 있다.</desc>
+  <defs>
+    <linearGradient id="green" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#E7FFF4"/><stop offset=".37" stop-color="#A7F7CD"/><stop offset="1" stop-color="#58E0A2"/>
+    </linearGradient>
+    <radialGradient id="green-halo">
+      <stop stop-color="#32C68B" stop-opacity=".6"/><stop offset="1" stop-color="#32C68B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="yellow" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FFFCE4"/><stop offset=".37" stop-color="#FFED9E"/><stop offset="1" stop-color="#FFD05E"/>
+    </linearGradient>
+    <radialGradient id="yellow-halo">
+      <stop stop-color="#F0B436" stop-opacity=".6"/><stop offset="1" stop-color="#F0B436" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FFF0F3"/><stop offset=".37" stop-color="#FFC7D0"/><stop offset="1" stop-color="#FF8FA1"/>
+    </linearGradient>
+    <radialGradient id="red-halo">
+      <stop stop-color="#F26B83" stop-opacity=".6"/><stop offset="1" stop-color="#F26B83" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="floor">
+      <stop stop-color="#728DBA" stop-opacity=".23"/><stop offset="1" stop-color="#728DBA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shine" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FFF" stop-opacity=".63"/><stop offset="1" stop-color="#FFF" stop-opacity=".04"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.5" fill="#7095BC" opacity=".36"/>
+    </pattern>
+    <radialGradient id="dotmask"><stop stop-color="#FFF"/><stop offset="1" stop-color="#FFF" stop-opacity="0"/></radialGradient>
+    <mask id="mesh"><ellipse cx="463" cy="227" rx="437" ry="218" fill="url(#dotmask)"/></mask>
+    <filter id="float" x="-30%" y="-30%" width="160%" height="190%">
+      <feDropShadow dx="0" dy="15" stdDeviation="12" flood-color="#273E58" flood-opacity=".19"/>
+    </filter>
+  </defs>
+  <rect width="920" height="456" fill="url(#dots)" mask="url(#mesh)"/>
+  <ellipse cx="470" cy="390" rx="316" ry="46" fill="url(#floor)"/>
+  <ellipse cx="270" cy="275" rx="221" ry="171" fill="url(#yellow-halo)" opacity=".57"/>
+  <ellipse cx="470" cy="190" rx="221" ry="182" fill="url(#green-halo)" opacity=".69"/>
+  <ellipse cx="692" cy="270" rx="204" ry="166" fill="url(#red-halo)" opacity=".53"/>
+  <g fill="none" stroke="#8DADD0" stroke-opacity=".43">
+    <path d="M44 295c100-63 229-92 394-92 172 0 332 24 440 82" stroke-dasharray="3 9"/>
+    <path d="M137 366c195-22 462-25 642 4"/>
+  </g>
+  <g transform="translate(186 185) rotate(-12 92 90)" filter="url(#float)">
+    <rect y="9" width="185" height="183" rx="37" fill="#D2992C"/>
+    <rect width="185" height="183" rx="37" fill="url(#yellow)" stroke="#B58027" stroke-width="2"/>
+    <rect x="7" y="7" width="171" height="166" rx="31" fill="none" stroke="#FFFFFF" stroke-opacity=".8" stroke-width="2"/>
+    <path d="M20 35Q26 13 49 13h95q20 0 24 19c-39 24-100 35-148 25z" fill="url(#shine)"/>
+    <path d="M118 60H69l26 30-26 32h49" fill="none" stroke="#684503" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(627 177) rotate(12 88 88)" filter="url(#float)">
+    <rect y="9" width="177" height="179" rx="37" fill="#CF5C76"/>
+    <rect width="177" height="179" rx="37" fill="url(#red)" stroke="#B54460" stroke-width="2"/>
+    <rect x="7" y="7" width="163" height="162" rx="31" fill="none" stroke="#FFFFFF" stroke-opacity=".8" stroke-width="2"/>
+    <path d="M17 36Q22 13 43 13h90q20 0 26 18c-37 24-99 35-142 25z" fill="url(#shine)"/>
+    <path d="M58 70h62m-46 1c0 17-3 32-10 44m38-43v32c0 7 5 10 13 8" fill="none" stroke="#732039" stroke-width="10" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(367 88) rotate(-4 101 104)" filter="url(#float)">
+    <rect y="11" width="209" height="205" rx="43" fill="#2DBA82"/>
+    <rect width="209" height="205" rx="43" fill="url(#green)" stroke="#188B63" stroke-width="2"/>
+    <rect x="8" y="8" width="193" height="186" rx="35" fill="none" stroke="#FFFFFF" stroke-opacity=".85" stroke-width="2.5"/>
+    <path d="M18 42Q24 16 55 16h103q24 0 33 23C149 69 71 81 18 66z" fill="url(#shine)"/>
+    <path d="M70 87h69m-69 33h69" stroke="#0D542F" stroke-width="14" stroke-linecap="round"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <path d="M279 88v29m-14-14h28M752 121v29m-14-14h28" stroke="#FFF" stroke-width="5"/>
+    <path d="M127 216v20m-10-10h20M837 291v20m-10-10h20" stroke="#8AAAC8" stroke-width="2"/>
+  </g>
+  <circle cx="556" cy="72" r="5" fill="#83D7BA"/><circle cx="139" cy="323" r="5" fill="#F2C665"/><circle cx="780" cy="387" r="5" fill="#EF8EA3"/>
+</svg>

@@ -1582,6 +1582,47 @@ button:disabled {
   animation: row-shake 0.34s ease;
 }
 
+.signal-row-pending .sig-tile {
+  opacity: 0.78;
+  border-style: dashed;
+  border-color: var(--blue-light);
+  background: #f0f6ff;
+}
+
+.live-peers-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.peer-pill.turn-pill {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: var(--blue-dark);
+}
+
+.peer-pill.submitted {
+  background: #fef9c3;
+  color: #854d0e;
+}
+
+.bc-turn-counter {
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.bc-submitted-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+}
+
 @keyframes row-shake {
   0%, 100% { transform: translateX(0); }
   25% { transform: translateX(-6px); }

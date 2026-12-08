@@ -26,6 +26,23 @@ export function stripUndefinedDeep<T>(value: T): T {
   return value
 }
 
+function normalizeStringIdList(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object'
+      ? Object.values(raw as Record<string, unknown>)
+      : []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of list) {
+    if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out
+}
+
 /**
  * Re-hydrate a RoomState read back from Firebase Realtime Database.
  * Firebase RTDB omits empty arrays ([]), empty objects ({}), and null values on readback;
@@ -52,6 +69,7 @@ export function normalizeRoomState(raw: Partial<RoomState>): RoomState {
       totalScore: p.totalScore ?? 0,
       roundScore: p.roundScore ?? 0,
       rows: rawRows.map((r) => ({
+        ...(typeof r.reqId === 'string' ? { reqId: r.reqId } : {}),
         ...(Array.isArray(r.tokens) ? { tokens: r.tokens } : {}),
         signals: Array.isArray(r.signals) ? r.signals : [],
         submittedAt: r.submittedAt ?? 0,
@@ -82,11 +100,16 @@ export function normalizeRoomState(raw: Partial<RoomState>): RoomState {
     }
   }
 
-  const activeParticipantIds = Array.isArray(raw.activeParticipantIds)
-    ? raw.activeParticipantIds
-    : raw.activeParticipantIds && typeof raw.activeParticipantIds === 'object'
-      ? (Object.values(raw.activeParticipantIds) as string[])
-      : []
+  const activeParticipantIds = normalizeStringIdList(raw.activeParticipantIds)
+  const turnTargetIds = normalizeStringIdList(raw.turnTargetIds)
+  const turnSubmittedIds = normalizeStringIdList(raw.turnSubmittedIds)
+  const phase = raw.phase ?? 'lobby'
+  const turn =
+    typeof raw.turn === 'number' && Number.isInteger(raw.turn) && raw.turn >= 0
+      ? raw.turn
+      : phase === 'playing'
+        ? 1
+        : 0
 
   const revealedAnswer = raw.revealedAnswer
     ? {
@@ -100,9 +123,13 @@ export function normalizeRoomState(raw: Partial<RoomState>): RoomState {
     format: raw.format ?? 'classroom',
     hostId: raw.hostId ?? '',
     version: raw.version ?? 0,
-    phase: raw.phase ?? 'lobby',
+    protocolVersion: raw.protocolVersion ?? 2,
+    phase,
     round: raw.round ?? 0,
     roundId: raw.roundId ?? 'lobby',
+    turn,
+    turnTargetIds,
+    turnSubmittedIds,
     settings: raw.settings ?? {
       mode: 'classic',
       subject: 'all',

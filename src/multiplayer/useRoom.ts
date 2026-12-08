@@ -1,26 +1,41 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CLASSIC_ALL_TOKENS, validateClassicEquation } from '../engine/classic'
-import { getHighSchoolKeyGroups, validateHighSchoolSyntax } from '../engine/highschool'
-import { evaluateSignals, isAllGreen } from '../engine/signal'
-import type { GameMode, GuessRow, Puzzle, SignalColor, SubjectId } from '../engine/types'
+import type { GameMode, GuessRow, Puzzle, SubjectId } from '../engine/types'
 import { connectRoomTransport, type RoomTransport, type TransportKind } from '../net/transport'
 import { normalizeRoomState } from './normalize'
 import {
-  calculateClassroomScore,
-  completeTournamentMatch,
   generateTournamentBracket,
   type BracketParticipant,
 } from './tournament'
+import {
+  buildRoundEndState,
+  createEmptyHostVault,
+  forceMatchWinnerTransition,
+  handleCraftTransition,
+  handleGuessTransition,
+  handlePresenceTransition,
+  rematchTournamentMatchTransition,
+  resolveSlotPlayerId,
+  resolveTurnTransition,
+  startDuelCraftingTransition,
+  startRoundTransition,
+  startTournamentMatchTransition,
+  type HostSecretVault,
+} from './turnEngine'
 import type {
   JoinStatus,
   MultiFormat,
   PlayerProgress,
-  PublicPuzzle,
-  RevealedAnswer,
   RoomRole,
   RoomSettings,
   RoomState,
 } from './types'
+
+export { resolveSlotPlayerId }
+
+export interface RecoveredDraft {
+  key: string
+  tokens: string[]
+}
 
 export interface UseRoomReturn {
   room: RoomState | null
@@ -30,8 +45,14 @@ export interface UseRoomReturn {
   joinStatus: JoinStatus
   connecting: boolean
   error: string | null
+  /** Notice shown when an in-flight guess was rejected (e.g. turn force-revealed or timed out before arrival) */
+  submissionNotice: string | null
+  /** Draft restored automatically if an in-flight guess was not accepted in the turn */
+  recoveredDraft: RecoveredDraft | null
   /** Local player's own guess rows (always includes own typed tokens so player sees what they submitted) */
   myOwnRows: GuessRow[]
+  /** Tokens submitted by the local player for the current simultaneous turn while waiting for others */
+  myPendingTokens: string[] | null
   createRoom: (opts: {
     roomCode: string
     format: MultiFormat
@@ -53,6 +74,8 @@ export interface UseRoomReturn {
   toggleBroadcasterReveal: () => void
   startRound: (puzzle: Puzzle) => void
   endRound: () => void
+  forceRevealTurn: () => void
+  returnToLobby: () => void
   assignTournamentSlot: (seedSlotId: string, realPlayerId: string | null) => void
   startTournamentMatch: (matchId: string, puzzle: Puzzle) => void
   forceMatchWinner: (matchId: string, winnerId: string) => void
@@ -63,21 +86,28 @@ export interface UseRoomReturn {
   submitCraftedPuzzle: (tokens: string[], mode: GameMode, subject: SubjectId) => void
 }
 
-const SESSION_ID_KEY = 'equation-rgb:player-id'
-const SESSION_TOKENS_KEY = 'equation-rgb:my-tokens'
+interface InFlightSubmission {
+  roundId: string
+  turn: number
+  reqId: string
+  tokens: string[]
+}
 
-function loadSavedTokens(): Record<string, string[][]> {
+const SESSION_ID_KEY = 'equation-rgb:player-id'
+const SESSION_TOKENS_BY_REQ_KEY = 'equation-rgb:my-tokens-by-req'
+
+function loadSavedTokensByReq(): Record<string, Record<string, string[]>> {
   try {
-    const raw = sessionStorage.getItem(SESSION_TOKENS_KEY)
-    return raw ? (JSON.parse(raw) as Record<string, string[][]>) : {}
+    const raw = sessionStorage.getItem(SESSION_TOKENS_BY_REQ_KEY)
+    return raw ? (JSON.parse(raw) as Record<string, Record<string, string[]>>) : {}
   } catch {
     return {}
   }
 }
 
-function saveTokensMap(map: Record<string, string[][]>): void {
+function saveTokensByReq(map: Record<string, Record<string, string[]>>): void {
   try {
-    sessionStorage.setItem(SESSION_TOKENS_KEY, JSON.stringify(map))
+    sessionStorage.setItem(SESSION_TOKENS_BY_REQ_KEY, JSON.stringify(map))
   } catch {
     // ignore storage quota errors
   }
@@ -95,35 +125,6 @@ function getOrCreateClientId(): string {
   }
 }
 
-function toPublicPuzzle(puzzle: Puzzle): PublicPuzzle {
-  return {
-    id: puzzle.id,
-    mode: puzzle.mode,
-    subject: puzzle.subject,
-    unit: puzzle.unit,
-    title: puzzle.title,
-    tokenLength: puzzle.tokens.length,
-    given: puzzle.given,
-    hint: puzzle.hint,
-  }
-}
-
-function getAllowedTokensFor(mode: GameMode, subject: SubjectId): Set<string> {
-  if (mode === 'classic') return new Set<string>(CLASSIC_ALL_TOKENS)
-  return new Set<string>(getHighSchoolKeyGroups(subject).flatMap((g) => g.tokens))
-}
-
-/** Resolve actual playing participant ID for a tournament slot (assigned real player or seed slot) */
-export function resolveSlotPlayerId(
-  players: Record<string, PlayerProgress>,
-  slotId: string | null,
-): string | null {
-  if (!slotId) return null
-  const slot = players[slotId]
-  if (!slot) return slotId
-  return slot.assignedPlayerId || slotId
-}
-
 export function useRoom(): UseRoomReturn {
   const [myId] = useState<string>(() => getOrCreateClientId())
   const [room, setRoom] = useState<RoomState | null>(null)
@@ -132,26 +133,27 @@ export function useRoom(): UseRoomReturn {
   const [joinStatus, setJoinStatus] = useState<JoinStatus>('idle')
   const [connecting, setConnecting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null)
+  const [recoveredDraft, setRecoveredDraft] = useState<RecoveredDraft | null>(null)
 
-  /** Local map of roundId -> local player's own submitted token strings (persisted in sessionStorage for reload recovery) */
-  const [myTokensByRound, setMyTokensByRound] = useState<Record<string, string[][]>>(() =>
-    loadSavedTokens(),
+  /** Local map of roundId -> (reqId | `turn:${n}`) -> local player's own submitted tokens */
+  const [myTokensByReq, setMyTokensByReq] = useState<Record<string, Record<string, string[]>>>(() =>
+    loadSavedTokensByReq(),
   )
+  const [inFlight, setInFlight] = useState<InFlightSubmission | null>(null)
+  const inFlightRef = useRef<InFlightSubmission | null>(null)
 
   const transportRef = useRef<RoomTransport | null>(null)
   const roomRef = useRef<RoomState | null>(null)
   const roleRef = useRef<RoomRole | null>(null)
 
   /** Host-only secret vault: NEVER serialized into RoomState while playing! */
-  const secretPuzzleRef = useRef<Puzzle | null>(null)
-  const secretDuelPuzzlesRef = useRef<Record<string, Puzzle>>({})
-  const secretDuelCraftsRef = useRef<
-    Record<string, { tokens: string[]; mode: GameMode; subject: SubjectId }>
-  >({})
-  /** Host-only full player guess token history (stripped from RoomState when broadcasterRevealTokens=false) */
-  const hostFullRowsRef = useRef<Record<string, { tokens: string[]; signals: SignalColor[]; submittedAt: number }[]>>({})
-  /** Deduplication of submitted requestIds */
-  const processedReqIdsRef = useRef<Set<string>>(new Set())
+  const vaultRef = useRef<HostSecretVault>(createEmptyHostVault())
+
+  const updateInFlight = useCallback((next: InFlightSubmission | null) => {
+    inFlightRef.current = next
+    setInFlight(next)
+  }, [])
 
   useEffect(() => {
     roomRef.current = room
@@ -160,6 +162,49 @@ export function useRoom(): UseRoomReturn {
   useEffect(() => {
     roleRef.current = myRole
   }, [myRole])
+
+  // Reconcile local in-flight submission against authoritative host state updates
+  useEffect(() => {
+    const pending = inFlightRef.current
+    if (!room || !pending) return
+
+    const me = room.players[myId]
+    const confirmedInRows = Boolean(me?.rows.some((r) => r.reqId === pending.reqId))
+
+    if (confirmedInRows) {
+      updateInFlight(null)
+      setSubmissionNotice(null)
+      setRecoveredDraft(null)
+      return
+    }
+
+    if (room.roundId !== pending.roundId) {
+      updateInFlight(null)
+      setSubmissionNotice(null)
+      setRecoveredDraft(null)
+      return
+    }
+
+    if (room.phase !== 'playing') {
+      updateInFlight(null)
+      setSubmissionNotice('라운드가 마감되어 마지막 제출이 반영되지 않았습니다.')
+      return
+    }
+
+    if (room.turn > pending.turn) {
+      updateInFlight(null)
+      setRecoveredDraft({ key: pending.reqId, tokens: pending.tokens })
+      setSubmissionNotice(
+        '이전 턴이 먼저 공개되어 제출이 반영되지 않았습니다. 수식을 확인한 뒤 다시 제출해 주세요.',
+      )
+    }
+  }, [myId, room, updateInFlight])
+
+  // Clear stale notices when a new round starts
+  useEffect(() => {
+    setSubmissionNotice(null)
+    setRecoveredDraft(null)
+  }, [room?.roundId])
 
   const cleanup = useCallback(() => {
     transportRef.current?.close()
@@ -173,10 +218,11 @@ export function useRoom(): UseRoomReturn {
     const reveal = state.broadcasterRevealTokens || state.phase === 'round-result' || state.phase === 'finished'
     const players: Record<string, PlayerProgress> = {}
     for (const [id, p] of Object.entries(state.players)) {
-      const fullRows = hostFullRowsRef.current[id] ?? []
+      const fullRows = vaultRef.current.hostFullRows[id] ?? []
       players[id] = {
         ...p,
         rows: fullRows.map((r) => ({
+          ...(r.reqId ? { reqId: r.reqId } : {}),
           ...(reveal ? { tokens: r.tokens } : {}),
           signals: r.signals,
           submittedAt: r.submittedAt,
@@ -219,7 +265,13 @@ export function useRoom(): UseRoomReturn {
     const finalizeOnTimeout = () => {
       applyHostMutation((prev) => {
         if (prev.phase !== 'playing' || !prev.endsAt || Date.now() < prev.endsAt) return prev
-        return buildRoundEndState(prev, secretPuzzleRef.current, secretDuelPuzzlesRef.current)
+        const vault = vaultRef.current
+        const flushed =
+          Object.keys(vault.pendingTurnGuesses).length > 0
+            ? resolveTurnTransition(prev, vault)
+            : prev
+        if (flushed.phase !== 'playing') return flushed
+        return buildRoundEndState(flushed, vault.secretPuzzle, vault.secretDuelPuzzles)
       })
     }
     if (msLeft <= 0) {
@@ -229,209 +281,6 @@ export function useRoom(): UseRoomReturn {
     const timer = window.setTimeout(finalizeOnTimeout, msLeft + 50)
     return () => window.clearTimeout(timer)
   }, [applyHostMutation, myId, room])
-
-  const handleHostGuess = useCallback(
-    (
-      prev: RoomState,
-      playerId: string,
-      roundId: string,
-      reqId: string,
-      tokens: string[],
-    ): RoomState => {
-      if (prev.phase !== 'playing') return prev
-      if (roundId !== prev.roundId) return prev
-      if (processedReqIdsRef.current.has(reqId)) return prev
-      const now = Date.now()
-      // Enforce authoritative host deadline
-      if (prev.endsAt && now > prev.endsAt) {
-        return buildRoundEndState(prev, secretPuzzleRef.current, secretDuelPuzzlesRef.current)
-      }
-
-      const player = prev.players[playerId]
-      if (!player || player.role !== 'player' || player.solvedAt !== null) return prev
-      if (
-        prev.activeParticipantIds.length > 0 &&
-        !prev.activeParticipantIds.includes(playerId)
-      ) {
-        return prev
-      }
-
-      const secretPuzzle =
-        prev.format === 'duel1v1'
-          ? secretDuelPuzzlesRef.current[playerId] ?? secretPuzzleRef.current
-          : secretPuzzleRef.current
-      if (!secretPuzzle || tokens.length !== secretPuzzle.tokens.length) return prev
-
-      // Validate all tokens belong to the active subject/mode keypad
-      const allowed = getAllowedTokensFor(secretPuzzle.mode, secretPuzzle.subject)
-      if (!tokens.every((t) => allowed.has(t))) return prev
-
-      processedReqIdsRef.current.add(reqId)
-
-      const signals = evaluateSignals(tokens, secretPuzzle.tokens)
-      const solved = isAllGreen(signals)
-
-      const prevFull = hostFullRowsRef.current[playerId] ?? []
-      const nextFull = [...prevFull, { tokens, signals, submittedAt: now }]
-      hostFullRowsRef.current[playerId] = nextFull
-
-      const alreadySolvedCount = Object.values(prev.players).filter((p) => p.solvedAt !== null).length
-      const solveRank = solved ? alreadySolvedCount + 1 : null
-      const elapsedMs = prev.roundStartedAt ? Math.max(0, now - prev.roundStartedAt) : 0
-      const earned = solved
-        ? calculateClassroomScore({
-            rank: solveRank!,
-            elapsedMs,
-            timeLimitSec: prev.settings.timeLimitSec,
-            attempts: nextFull.length,
-          })
-        : 0
-
-      const updatedPlayer: PlayerProgress = {
-        ...player,
-        solvedAt: solved ? now : null,
-        solveRank,
-        roundScore: earned,
-        totalScore: player.totalScore + earned,
-      }
-
-      const nextPlayers = { ...prev.players, [playerId]: updatedPlayer }
-      let nextBracket = prev.bracket
-
-      // Tournament auto-win on first solve by either active contestant!
-      if (prev.format === 'tournament' && solved && prev.bracket?.activeMatchId) {
-        const activeMatch = prev.bracket.matches.find((m) => m.id === prev.bracket?.activeMatchId)
-        if (activeMatch) {
-          const slotAPlayer = resolveSlotPlayerId(nextPlayers, activeMatch.playerAId)
-          const slotBPlayer = resolveSlotPlayerId(nextPlayers, activeMatch.playerBId)
-          const winningSlotId =
-            playerId === slotAPlayer
-              ? activeMatch.playerAId
-              : playerId === slotBPlayer
-                ? activeMatch.playerBId
-                : null
-
-          if (winningSlotId) {
-            nextBracket = completeTournamentMatch(prev.bracket, activeMatch.id, winningSlotId)
-            return buildRoundEndState(
-              { ...prev, players: nextPlayers, bracket: nextBracket },
-              secretPuzzleRef.current,
-              secretDuelPuzzlesRef.current,
-              nextBracket.championId ? 'finished' : 'round-result',
-            )
-          }
-        }
-      }
-
-      // Check if all connected active participants solved -> end round cleanly
-      if (prev.format !== 'tournament') {
-        const activeConnected = prev.activeParticipantIds
-          .map((id) => nextPlayers[id])
-          .filter((p): p is PlayerProgress => Boolean(p && p.role === 'player' && p.connected))
-        if (activeConnected.length > 0 && activeConnected.every((p) => p.solvedAt !== null)) {
-          return buildRoundEndState(
-            { ...prev, players: nextPlayers },
-            secretPuzzleRef.current,
-            secretDuelPuzzlesRef.current,
-          )
-        }
-      }
-
-      return { ...prev, players: nextPlayers, bracket: nextBracket }
-    },
-    [],
-  )
-
-  const handleHostCraft = useCallback(
-    (
-      prev: RoomState,
-      playerId: string,
-      tokens: string[],
-      mode: GameMode,
-      subject: SubjectId,
-    ): RoomState => {
-      if (prev.phase !== 'crafting') return prev
-      const player = prev.players[playerId]
-      if (!player || player.role !== 'player') return prev
-
-      // Enforce fair 1:1 rules: both players MUST match the room's mode, subject, fixed token length, and syntax
-      if (mode !== prev.settings.mode) return prev
-      if (mode === 'classic') {
-        const check = validateClassicEquation(tokens)
-        if (!check.valid) return prev
-      } else {
-        if (subject !== prev.settings.subject || subject === 'all') return prev
-        const check = validateHighSchoolSyntax(tokens, subject, prev.settings.duelTokenLength)
-        if (!check.valid) return prev
-      }
-
-      secretDuelCraftsRef.current[playerId] = { tokens, mode, subject }
-      const nextPlayers: Record<string, PlayerProgress> = {
-        ...prev.players,
-        [playerId]: { ...player, craftedReady: true },
-      }
-
-      const readyIds = Object.values(nextPlayers)
-        .filter((p) => p.role === 'player' && p.craftedReady && secretDuelCraftsRef.current[p.playerId])
-        .map((p) => p.playerId)
-
-      if (readyIds.length >= 2) {
-        const [idA, idB] = readyIds
-        const craftA = secretDuelCraftsRef.current[idA]
-        const craftB = secretDuelCraftsRef.current[idB]
-        const pA = nextPlayers[idA]
-        const pB = nextPlayers[idB]
-
-        const puzzleForA: Puzzle = {
-          id: `duel-${idB}-${Date.now()}`,
-          mode: craftB.mode,
-          subject: craftB.subject,
-          unit: '1:1 출제 대결',
-          title: `${pB.name} 출제 수식`,
-          tokens: craftB.tokens,
-        }
-        const puzzleForB: Puzzle = {
-          id: `duel-${idA}-${Date.now()}`,
-          mode: craftA.mode,
-          subject: craftA.subject,
-          unit: '1:1 출제 대결',
-          title: `${pA.name} 출제 수식`,
-          tokens: craftA.tokens,
-        }
-
-        secretDuelPuzzlesRef.current = {
-          [idA]: puzzleForA,
-          [idB]: puzzleForB,
-        }
-        hostFullRowsRef.current = {}
-        processedReqIdsRef.current.clear()
-
-        const now = Date.now()
-        const roundId = `r-${prev.round + 1}-${now}`
-
-        return {
-          ...prev,
-          phase: 'playing',
-          round: prev.round + 1,
-          roundId,
-          publicPuzzle: null,
-          revealedAnswer: null,
-          duelPublicPuzzles: {
-            [idA]: toPublicPuzzle(puzzleForA),
-            [idB]: toPublicPuzzle(puzzleForB),
-          },
-          duelRevealedAnswers: {},
-          activeParticipantIds: [idA, idB],
-          roundStartedAt: now,
-          endsAt: now + prev.settings.timeLimitSec * 1000,
-          players: nextPlayers,
-        }
-      }
-
-      return { ...prev, players: nextPlayers }
-    },
-    [],
-  )
 
   const attachListeners = useCallback(
     (tr: RoomTransport, isHost: boolean) => {
@@ -496,30 +345,50 @@ export function useRoom(): UseRoomReturn {
               }
             }
 
-            // Allow late joiners in classroom & group modes to play the active round immediately
+            // Late joiners in classroom & group modes join activeParticipantIds for the NEXT turn
+            // (current turnTargetIds stays locked unless the turn opened with 0 connected players)
             let nextActiveIds = prev.activeParticipantIds
+            let nextTurnTargets = prev.turnTargetIds
             if (
               role === 'player' &&
               prev.phase === 'playing' &&
-              (prev.format === 'classroom' || prev.format === 'group') &&
-              !nextActiveIds.includes(playerId)
+              (prev.format === 'classroom' || prev.format === 'group')
             ) {
-              nextActiveIds = [...nextActiveIds, playerId]
+              if (!nextActiveIds.includes(playerId)) {
+                nextActiveIds = [...nextActiveIds, playerId]
+              }
+              if (nextTurnTargets.length === 0) {
+                nextTurnTargets = [playerId]
+              }
             }
 
-            return { ...prev, players: nextPlayers, activeParticipantIds: nextActiveIds }
+            return {
+              ...prev,
+              players: nextPlayers,
+              activeParticipantIds: nextActiveIds,
+              turnTargetIds: nextTurnTargets,
+            }
           })
         } else if (msg.type === 'request_sync') {
           if (roomRef.current) tr.publishState(roomRef.current)
         } else if (msg.type === 'submit_guess') {
-          const { playerId, roundId, reqId, tokens } = msg.payload as {
+          const { playerId, roundId, reqId, tokens, turn } = msg.payload as {
             playerId: string
             roundId: string
             reqId: string
             tokens: string[]
+            turn?: number
           }
           if (!playerId || playerId !== msg.senderId) return
-          applyHostMutation((prev) => handleHostGuess(prev, playerId, roundId, reqId, tokens))
+          applyHostMutation((prev) =>
+            handleGuessTransition(prev, vaultRef.current, {
+              playerId,
+              roundId,
+              reqId,
+              tokens,
+              submittedTurn: turn,
+            }),
+          )
         } else if (msg.type === 'submit_craft') {
           const { playerId, tokens, mode, subject } = msg.payload as {
             playerId: string
@@ -528,28 +397,23 @@ export function useRoom(): UseRoomReturn {
             subject: SubjectId
           }
           if (!playerId || playerId !== msg.senderId) return
-          applyHostMutation((prev) => handleHostCraft(prev, playerId, tokens, mode, subject))
+          applyHostMutation((prev) =>
+            handleCraftTransition(prev, vaultRef.current, {
+              playerId,
+              tokens,
+              mode,
+              subject,
+            }),
+          )
         }
       })
 
-      // Firebase presence listener to mark disconnected students cleanly
+      // Presence listener (Firebase RTDB, LAN WS relay, and local BroadcastChannel)
       tr.onPresence?.((presenceMap) => {
-        applyHostMutation((prev) => {
-          let changed = false
-          const nextPlayers = { ...prev.players }
-          for (const [pid, info] of Object.entries(presenceMap)) {
-            const p = nextPlayers[pid]
-            if (p && !p.isSeedSlot && p.connected !== info.online) {
-              nextPlayers[pid] = { ...p, connected: info.online }
-              changed = true
-            }
-          }
-          if (!changed) return prev
-          return { ...prev, players: nextPlayers }
-        })
+        applyHostMutation((prev) => handlePresenceTransition(prev, vaultRef.current, presenceMap))
       })
     },
-    [applyHostMutation, handleHostCraft, handleHostGuess],
+    [applyHostMutation],
   )
 
   const createRoom = useCallback<UseRoomReturn['createRoom']>(
@@ -566,11 +430,11 @@ export function useRoom(): UseRoomReturn {
       setConnecting(true)
       setJoinStatus('joining')
       setError(null)
-      secretPuzzleRef.current = null
-      secretDuelPuzzlesRef.current = {}
-      secretDuelCraftsRef.current = {}
-      hostFullRowsRef.current = {}
-      processedReqIdsRef.current.clear()
+      setSubmissionNotice(null)
+      setRecoveredDraft(null)
+      updateInFlight(null)
+      setMyTokensByReq(loadSavedTokensByReq())
+      vaultRef.current = createEmptyHostVault()
 
       try {
         const code = roomCode.trim().toUpperCase()
@@ -623,9 +487,13 @@ export function useRoom(): UseRoomReturn {
           format,
           hostId: myId,
           version: 1,
+          protocolVersion: 2,
           phase: 'lobby',
           round: 0,
           roundId: 'lobby',
+          turn: 0,
+          turnTargetIds: [],
+          turnSubmittedIds: [],
           settings,
           publicPuzzle: null,
           revealedAnswer: null,
@@ -650,7 +518,7 @@ export function useRoom(): UseRoomReturn {
         setConnecting(false)
       }
     },
-    [attachListeners, cleanup, myId, publishHostState],
+    [attachListeners, cleanup, myId, publishHostState, updateInFlight],
   )
 
   const joinRoom = useCallback<UseRoomReturn['joinRoom']>(
@@ -659,6 +527,12 @@ export function useRoom(): UseRoomReturn {
       setConnecting(true)
       setJoinStatus('joining')
       setError(null)
+      setSubmissionNotice(null)
+      setRecoveredDraft(null)
+      updateInFlight(null)
+      // Reload previously saved own tokens from sessionStorage so rejoining restores hidden rows
+      setMyTokensByReq(loadSavedTokensByReq())
+
       try {
         const code = roomCode.trim().toUpperCase()
         const tr = await connectRoomTransport(code, myId, false)
@@ -710,7 +584,7 @@ export function useRoom(): UseRoomReturn {
         setConnecting(false)
       }
     },
-    [attachListeners, cleanup, myId],
+    [attachListeners, cleanup, myId, updateInFlight],
   )
 
   const leaveRoom = useCallback(() => {
@@ -721,8 +595,10 @@ export function useRoom(): UseRoomReturn {
     roleRef.current = null
     setJoinStatus('idle')
     setError(null)
-    setMyTokensByRound({})
-  }, [cleanup])
+    setSubmissionNotice(null)
+    setRecoveredDraft(null)
+    updateInFlight(null)
+  }, [cleanup, updateInFlight])
 
   const updateSettings = useCallback(
     (patch: Partial<RoomSettings>) => {
@@ -743,49 +619,52 @@ export function useRoom(): UseRoomReturn {
 
   const startRound = useCallback(
     (puzzle: Puzzle) => {
-      secretPuzzleRef.current = puzzle
-      hostFullRowsRef.current = {}
-      processedReqIdsRef.current.clear()
-
-      applyHostMutation((prev) => {
-        const now = Date.now()
-        const nextRound = prev.round + 1
-        const roundId = `r-${nextRound}-${now}`
-        const resetPlayers: Record<string, PlayerProgress> = {}
-        const activeIds: string[] = []
-        for (const [id, p] of Object.entries(prev.players)) {
-          resetPlayers[id] = {
-            ...p,
-            roundScore: 0,
-            rows: [],
-            solvedAt: null,
-            solveRank: null,
-          }
-          if (p.role === 'player' && !p.isSeedSlot) {
-            activeIds.push(id)
-          }
-        }
-        return {
-          ...prev,
-          phase: 'playing',
-          round: nextRound,
-          roundId,
-          publicPuzzle: toPublicPuzzle(puzzle),
-          revealedAnswer: null,
-          roundStartedAt: now,
-          endsAt: now + prev.settings.timeLimitSec * 1000,
-          activeParticipantIds: activeIds,
-          players: resetPlayers,
-        }
-      })
+      applyHostMutation((prev) => startRoundTransition(prev, vaultRef.current, puzzle))
     },
     [applyHostMutation],
   )
 
   const endRound = useCallback(() => {
-    applyHostMutation((prev) =>
-      buildRoundEndState(prev, secretPuzzleRef.current, secretDuelPuzzlesRef.current),
-    )
+    applyHostMutation((prev) => {
+      const vault = vaultRef.current
+      const flushed =
+        prev.phase === 'playing' && Object.keys(vault.pendingTurnGuesses).length > 0
+          ? resolveTurnTransition(prev, vault)
+          : prev
+      if (flushed.phase !== 'playing') return flushed
+      return buildRoundEndState(flushed, vault.secretPuzzle, vault.secretDuelPuzzles)
+    })
+  }, [applyHostMutation])
+
+  const forceRevealTurn = useCallback(() => {
+    applyHostMutation((prev) => {
+      if (prev.phase !== 'playing') return prev
+      if (Object.keys(vaultRef.current.pendingTurnGuesses).length === 0) return prev
+      return resolveTurnTransition(prev, vaultRef.current)
+    })
+  }, [applyHostMutation])
+
+  const returnToLobby = useCallback(() => {
+    applyHostMutation((prev) => {
+      vaultRef.current.secretPuzzle = null
+      vaultRef.current.secretDuelPuzzles = {}
+      vaultRef.current.secretDuelCrafts = {}
+      vaultRef.current.pendingTurnGuesses = {}
+      const nextPlayers: Record<string, PlayerProgress> = {}
+      for (const [id, p] of Object.entries(prev.players)) {
+        nextPlayers[id] = { ...p, craftedReady: false }
+      }
+      return {
+        ...prev,
+        phase: 'lobby',
+        turn: 0,
+        turnTargetIds: [],
+        turnSubmittedIds: [],
+        activeParticipantIds: [],
+        endsAt: null,
+        players: nextPlayers,
+      }
+    })
   }, [applyHostMutation])
 
   const assignTournamentSlot = useCallback(
@@ -807,182 +686,93 @@ export function useRoom(): UseRoomReturn {
 
   const startTournamentMatch = useCallback(
     (matchId: string, puzzle: Puzzle) => {
-      secretPuzzleRef.current = puzzle
-      hostFullRowsRef.current = {}
-      processedReqIdsRef.current.clear()
-
-      applyHostMutation((prev) => {
-        if (!prev.bracket || prev.bracket.activeMatchId) return prev
-        const target = prev.bracket.matches.find((m) => m.id === matchId)
-        if (!target || target.status !== 'ready' || !target.playerAId || !target.playerBId) return prev
-
-        const realA = resolveSlotPlayerId(prev.players, target.playerAId)
-        const realB = resolveSlotPlayerId(prev.players, target.playerBId)
-        const contestants = [realA, realB].filter((x): x is string => Boolean(x))
-
-        const now = Date.now()
-        const endsAt = now + prev.settings.timeLimitSec * 1000
-        const nextRound = prev.round + 1
-        const roundId = `m-${matchId}-${now}`
-
-        const resetPlayers: Record<string, PlayerProgress> = {}
-        for (const [id, p] of Object.entries(prev.players)) {
-          resetPlayers[id] = contestants.includes(id)
-            ? { ...p, rows: [], solvedAt: null, solveRank: null, roundScore: 0 }
-            : p
-        }
-
-        return {
-          ...prev,
-          phase: 'playing',
-          round: nextRound,
-          roundId,
-          publicPuzzle: toPublicPuzzle(puzzle),
-          revealedAnswer: null,
-          roundStartedAt: now,
-          endsAt,
-          activeParticipantIds: contestants,
-          players: resetPlayers,
-          bracket: {
-            ...prev.bracket,
-            activeMatchId: matchId,
-            matches: prev.bracket.matches.map((m) =>
-              m.id === matchId ? { ...m, status: 'active', startedAt: now, endsAt } : m,
-            ),
-          },
-        }
-      })
+      applyHostMutation((prev) =>
+        startTournamentMatchTransition(prev, vaultRef.current, matchId, puzzle),
+      )
     },
     [applyHostMutation],
   )
 
   const rematchTournamentMatch = useCallback(
     (matchId: string, puzzle: Puzzle) => {
-      secretPuzzleRef.current = puzzle
-      hostFullRowsRef.current = {}
-      processedReqIdsRef.current.clear()
-
-      applyHostMutation((prev) => {
-        if (!prev.bracket) return prev
-        const target = prev.bracket.matches.find((m) => m.id === matchId)
-        if (!target || !target.playerAId || !target.playerBId) return prev
-
-        const realA = resolveSlotPlayerId(prev.players, target.playerAId)
-        const realB = resolveSlotPlayerId(prev.players, target.playerBId)
-        const contestants = [realA, realB].filter((x): x is string => Boolean(x))
-        const now = Date.now()
-        const endsAt = now + prev.settings.timeLimitSec * 1000
-        const roundId = `m-${matchId}-re-${now}`
-
-        const resetPlayers: Record<string, PlayerProgress> = {}
-        for (const [id, p] of Object.entries(prev.players)) {
-          resetPlayers[id] = contestants.includes(id)
-            ? { ...p, rows: [], solvedAt: null, solveRank: null, roundScore: 0 }
-            : p
-        }
-
-        return {
-          ...prev,
-          phase: 'playing',
-          round: prev.round + 1,
-          roundId,
-          publicPuzzle: toPublicPuzzle(puzzle),
-          revealedAnswer: null,
-          roundStartedAt: now,
-          endsAt,
-          activeParticipantIds: contestants,
-          players: resetPlayers,
-          bracket: {
-            ...prev.bracket,
-            activeMatchId: matchId,
-            matches: prev.bracket.matches.map((m) =>
-              m.id === matchId
-                ? { ...m, status: 'active', winnerId: null, startedAt: now, endsAt }
-                : m,
-            ),
-          },
-        }
-      })
+      applyHostMutation((prev) =>
+        rematchTournamentMatchTransition(prev, vaultRef.current, matchId, puzzle),
+      )
     },
     [applyHostMutation],
   )
 
   const forceMatchWinner = useCallback(
     (matchId: string, winnerSlotId: string) => {
-      applyHostMutation((prev) => {
-        if (!prev.bracket) return prev
-        const nextBracket = completeTournamentMatch(prev.bracket, matchId, winnerSlotId)
-        return buildRoundEndState(
-          { ...prev, bracket: nextBracket },
-          secretPuzzleRef.current,
-          secretDuelPuzzlesRef.current,
-          nextBracket.championId ? 'finished' : 'round-result',
-        )
-      })
+      applyHostMutation((prev) =>
+        forceMatchWinnerTransition(prev, vaultRef.current, matchId, winnerSlotId),
+      )
     },
     [applyHostMutation],
   )
 
   const startDuelCrafting = useCallback(() => {
-    secretPuzzleRef.current = null
-    secretDuelPuzzlesRef.current = {}
-    secretDuelCraftsRef.current = {}
-    hostFullRowsRef.current = {}
-    processedReqIdsRef.current.clear()
-
-    applyHostMutation((prev) => {
-      const nextPlayers: Record<string, PlayerProgress> = {}
-      for (const [id, p] of Object.entries(prev.players)) {
-        nextPlayers[id] = {
-          ...p,
-          rows: [],
-          solvedAt: null,
-          solveRank: null,
-          craftedReady: false,
-        }
-      }
-      return {
-        ...prev,
-        phase: 'crafting',
-        publicPuzzle: null,
-        revealedAnswer: null,
-        duelPublicPuzzles: {},
-        duelRevealedAnswers: {},
-        endsAt: null,
-        players: nextPlayers,
-      }
-    })
+    applyHostMutation((prev) => startDuelCraftingTransition(prev, vaultRef.current))
   }, [applyHostMutation])
 
   const submitGuess = useCallback(
     (tokens: string[]) => {
       const prev = roomRef.current
       if (!prev || prev.phase !== 'playing') return
-      const roundId = prev.roundId
-      const reqId = `${myId}-${roundId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const me = prev.players[myId]
+      if (!me || me.solvedAt !== null) return
+      if (prev.turnTargetIds.length > 0 && !prev.turnTargetIds.includes(myId)) return
+      if (prev.turnSubmittedIds.includes(myId)) return
+      if (
+        inFlightRef.current &&
+        inFlightRef.current.roundId === prev.roundId &&
+        inFlightRef.current.turn === prev.turn
+      ) {
+        return
+      }
 
-      // Remember own submitted tokens locally & in sessionStorage so reload restores own guesses
-      setMyTokensByRound((m) => {
-        const next = {
-          ...m,
-          [roundId]: [...(m[roundId] ?? []), tokens],
+      const roundId = prev.roundId
+      const turn = prev.turn
+      const reqId = `${myId}-${roundId}-t${turn}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const submittedCopy = [...tokens]
+
+      setSubmissionNotice(null)
+      setRecoveredDraft(null)
+      updateInFlight({ roundId, turn, reqId, tokens: submittedCopy })
+
+      // Persist own tokens keyed by reqId (and by turn for mid-turn reload display)
+      setMyTokensByReq((m) => {
+        const roundMap = {
+          ...(m[roundId] ?? {}),
+          [reqId]: submittedCopy,
+          [`turn:${turn}`]: submittedCopy,
         }
-        saveTokensMap(next)
+        const next = { ...m, [roundId]: roundMap }
+        saveTokensByReq(next)
         return next
       })
 
       if (prev.hostId === myId) {
-        applyHostMutation((r) => handleHostGuess(r, myId, roundId, reqId, tokens))
+        applyHostMutation((r) =>
+          handleGuessTransition(r, vaultRef.current, {
+            playerId: myId,
+            roundId,
+            reqId,
+            tokens: submittedCopy,
+            submittedTurn: turn,
+          }),
+        )
       } else {
         transportRef.current?.sendAction('submit_guess', {
           playerId: myId,
           roundId,
+          turn,
           reqId,
-          tokens,
+          tokens: submittedCopy,
         })
       }
     },
-    [applyHostMutation, handleHostGuess, myId],
+    [applyHostMutation, myId, updateInFlight],
   )
 
   const submitCraftedPuzzle = useCallback(
@@ -990,7 +780,14 @@ export function useRoom(): UseRoomReturn {
       const prev = roomRef.current
       if (!prev) return
       if (prev.hostId === myId) {
-        applyHostMutation((r) => handleHostCraft(r, myId, tokens, mode, subject))
+        applyHostMutation((r) =>
+          handleCraftTransition(r, vaultRef.current, {
+            playerId: myId,
+            tokens,
+            mode,
+            subject,
+          }),
+        )
       } else {
         transportRef.current?.sendAction('submit_craft', {
           playerId: myId,
@@ -1000,21 +797,43 @@ export function useRoom(): UseRoomReturn {
         })
       }
     },
-    [applyHostMutation, handleHostCraft, myId],
+    [applyHostMutation, myId],
   )
 
-  // Merge server signals with local player's own typed tokens
+  // Merge server signals with local player's own typed tokens matched strictly by reqId
   const myOwnRows: GuessRow[] = (() => {
     if (!room) return []
     const me = room.players[myId]
     if (!me) return []
-    const localTokens = myTokensByRound[room.roundId] ?? []
-    return me.rows.map((r, idx) => ({
-      tokens: r.tokens ?? localTokens[idx] ?? new Array<string>(r.signals.length).fill('?'),
+    const roundMap = myTokensByReq[room.roundId] ?? {}
+    return me.rows.map((r) => ({
+      tokens:
+        r.tokens ??
+        (r.reqId ? roundMap[r.reqId] : undefined) ??
+        new Array<string>(r.signals.length).fill('?'),
       signals: r.signals,
       isSolved: r.signals.every((s) => s === 'green'),
       submittedAt: r.submittedAt,
     }))
+  })()
+
+  // Lock & display pending row immediately on in-flight submission OR host-confirmed turnSubmittedIds
+  const myPendingTokens: string[] | null = (() => {
+    if (!room || room.phase !== 'playing') return null
+    const me = room.players[myId]
+    if (!me || me.solvedAt !== null) return null
+
+    if (inFlight && inFlight.roundId === room.roundId && inFlight.turn === room.turn) {
+      return inFlight.tokens
+    }
+    if (!room.turnSubmittedIds.includes(myId)) return null
+
+    const roundMap = myTokensByReq[room.roundId] ?? {}
+    const pubLen =
+      room.format === 'duel1v1'
+        ? room.duelPublicPuzzles[myId]?.tokenLength ?? room.publicPuzzle?.tokenLength ?? 9
+        : room.publicPuzzle?.tokenLength ?? 9
+    return roundMap[`turn:${room.turn}`] ?? new Array<string>(pubLen).fill('?')
   })()
 
   return {
@@ -1025,7 +844,10 @@ export function useRoom(): UseRoomReturn {
     joinStatus,
     connecting,
     error,
+    submissionNotice,
+    recoveredDraft,
     myOwnRows,
+    myPendingTokens,
     createRoom,
     joinRoom,
     leaveRoom,
@@ -1033,6 +855,8 @@ export function useRoom(): UseRoomReturn {
     toggleBroadcasterReveal,
     startRound,
     endRound,
+    forceRevealTurn,
+    returnToLobby,
     assignTournamentSlot,
     startTournamentMatch,
     forceMatchWinner,
@@ -1040,34 +864,5 @@ export function useRoom(): UseRoomReturn {
     startDuelCrafting,
     submitGuess,
     submitCraftedPuzzle,
-  }
-}
-
-function buildRoundEndState(
-  prev: RoomState,
-  secretPuzzle: Puzzle | null,
-  secretDuelPuzzles: Record<string, Puzzle>,
-  explicitPhase?: 'round-result' | 'finished',
-): RoomState {
-  const revealedAnswer: RevealedAnswer | null = secretPuzzle
-    ? { tokens: secretPuzzle.tokens, explanation: secretPuzzle.explanation }
-    : prev.revealedAnswer
-
-  const duelRevealedAnswers: Record<string, RevealedAnswer> = {}
-  for (const [pid, puz] of Object.entries(secretDuelPuzzles)) {
-    duelRevealedAnswers[pid] = { tokens: puz.tokens, explanation: puz.explanation }
-  }
-
-  const nextPhase =
-    explicitPhase ??
-    (prev.format === 'classroom' && prev.round >= prev.settings.totalRounds
-      ? 'finished'
-      : 'round-result')
-
-  return {
-    ...prev,
-    phase: nextPhase,
-    revealedAnswer,
-    duelRevealedAnswers,
   }
 }

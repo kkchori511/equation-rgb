@@ -18,6 +18,7 @@ import { CLASSIC_LENGTH, validateClassicEquation } from '../engine/classic'
 import { validateHighSchoolSyntax } from '../engine/highschool'
 import type { GameMode, Puzzle, SubjectId, SubjectMeta, TokenKeyGroup } from '../engine/types'
 import { generateRoomCode } from '../multiplayer/tournament'
+import { getWaitingTurnTargets } from '../multiplayer/turnEngine'
 import type { MultiFormat, RoomRole } from '../multiplayer/types'
 import type { UseRoomReturn } from '../multiplayer/useRoom'
 import { BroadcasterView } from './BroadcasterView'
@@ -78,7 +79,7 @@ export function MultiplayerHub({
   generatePuzzle,
   getKeyGroups,
 }: MultiplayerHubProps) {
-  const { room, myId, myRole, transportKind, joinStatus, connecting, error, myOwnRows } = roomApi
+  const { room, myId, myRole, transportKind, joinStatus, connecting, error, myOwnRows, myPendingTokens } = roomApi
 
   // Hub setup form state
   const [tab, setTab] = useState<'create' | 'join'>(initialTab)
@@ -671,8 +672,8 @@ export function MultiplayerHub({
     transportKind === 'firebase-rtdb'
       ? 'Firebase 실시간 연결'
       : transportKind === 'lan-ws'
-        ? '학교 Wi-Fi 릴레이 (같은 네트워크 기기 연결)'
-        : '브라우저 다중 탭 데모 (같은 PC 탭 간 연결)'
+        ? '학교 Wi-Fi 릴레이 (호스트 전용 라우팅)'
+        : '브라우저 다중 탭 시연 (단일 기기 데모, 비공개 미보장)'
 
   return (
     <div className="room-screen">
@@ -956,6 +957,7 @@ export function MultiplayerHub({
             isHost={isHost}
             onToggleReveal={roomApi.toggleBroadcasterReveal}
             onStartNextRound={handleTeacherLaunchRound}
+            onForceRevealTurn={roomApi.forceRevealTurn}
             onEndRound={roomApi.endRound}
             onAssignSlot={roomApi.assignTournamentSlot}
             onStartMatch={(matchId) =>
@@ -974,8 +976,41 @@ export function MultiplayerHub({
           />
         </>
       ) : room.format === 'duel1v1' && room.phase === 'crafting' ? (
+        !room.activeParticipantIds.includes(myId) ? (
+          <div className="waiting-room-card">
+            <h2>1:1 출제 대결 관전 대기</h2>
+            <p>
+              현재 두 참가자가 1:1 출제 대결을 준비하고 있습니다. 대결이 끝나면 다음 판에 참여할 수
+              있습니다.
+            </p>
+          </div>
+        ) : (
         /* 1:1 Fair Custom Equation Crafting Phase — Identical Mode, Subject, and Fixed Token Length */
         <div className="craft-panel">
+          <div className="live-peers-bar">
+            <div className="live-peers-list">
+              {room.activeParticipantIds.map((pid) => {
+                const p = room.players[pid]
+                if (!p) return null
+                return (
+                  <span
+                    key={pid}
+                    className={`peer-pill ${p.craftedReady ? 'submitted' : ''} ${pid === myId ? 'me' : ''}`}
+                  >
+                    <strong>{p.name}</strong>
+                    <span>
+                      {!p.connected ? '오프라인' : p.craftedReady ? '출제 완료' : '출제 중'}
+                    </span>
+                  </span>
+                )
+              })}
+            </div>
+            {isHost && (
+              <button type="button" className="btn-ghost btn-sm" onClick={roomApi.returnToLobby}>
+                대기실로 돌아가기
+              </button>
+            )}
+          </div>
           <h2>
             상대에게 출제할 수식 만들기 (
             {duelCraftMode === 'classic'
@@ -1119,6 +1154,7 @@ export function MultiplayerHub({
             </button>
           </div>
         </div>
+        )
       ) : room.phase === 'lobby' ? (
         <div className="waiting-room-card">
           <div className="waiting-room-head">
@@ -1151,7 +1187,7 @@ export function MultiplayerHub({
           {isHost ? (
             (() => {
               const joinedCount = Object.values(room.players).filter(
-                (p) => p.role === 'player' && !p.isSeedSlot,
+                (p) => p.role === 'player' && !p.isSeedSlot && p.connected,
               ).length
               const needMoreForDuel = room.format === 'duel1v1' && joinedCount < 2
               return (
@@ -1254,64 +1290,126 @@ export function MultiplayerHub({
             ) : null
           })()}
 
-          {/* Live participant scoreboard bar for group & 1:1 modes + host round-end control */}
-          {(room.format === 'group' || room.format === 'duel1v1') && (
-            <div className="live-peers-bar">
-              <div className="live-peers-list">
-                {Object.values(room.players)
-                  .filter((p) => p.role === 'player' && !p.isSeedSlot)
-                  .sort((a, b) => b.totalScore - a.totalScore)
-                  .map((p) => (
-                    <span
-                      key={p.playerId}
-                      className={`peer-pill ${p.solvedAt ? 'solved' : ''} ${p.playerId === myId ? 'me' : ''}`}
-                    >
-                      <strong>{p.name}</strong>
+          {/* Live participant scoreboard bar for group & 1:1 modes + host simultaneous-turn controls */}
+          {(room.format === 'group' || room.format === 'duel1v1') && (() => {
+            const waitingUnsolved = getWaitingTurnTargets(room)
+            const submittedCount = waitingUnsolved.filter((p) =>
+              room.turnSubmittedIds.includes(p.playerId),
+            ).length
+
+            return (
+              <div className="live-peers-bar">
+                <div className="live-peers-list">
+                  {room.phase === 'playing' && (
+                    <span className="peer-pill turn-pill">
+                      <strong>{room.turn}회차 동시 제출</strong>
                       <span>
-                        {p.solvedAt ? `정답(${p.rows.length}회)` : `${p.rows.length}회`},{' '}
-                        {p.totalScore.toLocaleString()}점
+                        {submittedCount}/{waitingUnsolved.length}명
                       </span>
                     </span>
-                  ))}
+                  )}
+                  {Object.values(room.players)
+                    .filter((p) => p.role === 'player' && !p.isSeedSlot)
+                    .sort((a, b) => b.totalScore - a.totalScore)
+                    .map((p) => {
+                      const submittedThisTurn =
+                        room.phase === 'playing' &&
+                        p.solvedAt === null &&
+                        room.turnSubmittedIds.includes(p.playerId)
+                      return (
+                        <span
+                          key={p.playerId}
+                          className={`peer-pill ${p.solvedAt ? 'solved' : ''} ${submittedThisTurn ? 'submitted' : ''} ${p.playerId === myId ? 'me' : ''}`}
+                        >
+                          <strong>{p.name}</strong>
+                          <span>
+                            {p.solvedAt
+                              ? `정답(${p.rows.length}회)`
+                              : submittedThisTurn
+                                ? '제출 완료'
+                                : `${p.rows.length}회`}
+                            , {p.totalScore.toLocaleString()}점
+                          </span>
+                        </span>
+                      )
+                    })}
+                </div>
+                {isHost && room.phase === 'playing' && (
+                  <div className="live-peers-actions">
+                    {room.turnSubmittedIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm"
+                        onClick={roomApi.forceRevealTurn}
+                      >
+                        현재 턴 바로 공개
+                      </button>
+                    )}
+                    <button type="button" className="btn-warn btn-sm" onClick={roomApi.endRound}>
+                      라운드 마감
+                    </button>
+                  </div>
+                )}
               </div>
-              {isHost && room.phase === 'playing' && (
-                <button type="button" className="btn-warn btn-sm" onClick={roomApi.endRound}>
-                  라운드 마감
-                </button>
-              )}
-            </div>
-          )}
+            )
+          })()}
 
-          <PlayBoard
-            puzzle={activePublicPuzzle}
-            keyGroups={activeKeyGroups}
-            rows={myOwnRows}
-            disabled={room.phase !== 'playing'}
-            endsAt={room.endsAt}
-            revealedAnswer={activeRevealedAnswer}
-            onSubmitGuess={roomApi.submitGuess}
-            onNextPuzzle={
-              isHost && (room.phase === 'round-result' || room.phase === 'finished')
-                ? () => {
-                    if (room.format === 'duel1v1') {
-                      setCraftDraft([])
-                      setCraftCursor(0)
-                      roomApi.startDuelCrafting()
-                    } else {
-                      roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))
-                    }
-                  }
-                : undefined
-            }
-            nextLabel={room.format === 'duel1v1' ? '다음 1:1 출제 대결 →' : '다음 판 시작 →'}
-            statusBanner={
-              me?.solvedAt
-                ? `축하합니다! ${me.solveRank}등으로 정답 (+${me.roundScore}점, 누적 ${me.totalScore}점)`
-                : room.phase === 'round-result' || room.phase === 'finished'
-                  ? '라운드가 종료되었습니다. 아래 정답과 해설을 확인하세요.'
-                  : null
-            }
-          />
+          {(() => {
+            const waitingUnsolved = getWaitingTurnTargets(room)
+            const submittedCount = waitingUnsolved.filter((p) =>
+              room.turnSubmittedIds.includes(p.playerId),
+            ).length
+            const waitingForNextTurn =
+              room.phase === 'playing' &&
+              Boolean(me && !me.solvedAt) &&
+              room.turnTargetIds.length > 0 &&
+              !room.turnTargetIds.includes(myId)
+            const waitingBanner =
+              room.phase === 'playing' && myPendingTokens
+                ? `${room.turn}회차 수식 제출 완료! 다른 참가자 제출을 기다리는 중… (${submittedCount}/${waitingUnsolved.length}명 제출)`
+                : waitingForNextTurn
+                  ? `진행 중인 ${room.turn}회차가 공개되면 다음 턴부터 바로 참여할 수 있습니다.`
+                  : roomApi.submissionNotice
+                    ? roomApi.submissionNotice
+                    : null
+
+            return (
+              <PlayBoard
+                puzzle={activePublicPuzzle}
+                keyGroups={activeKeyGroups}
+                rows={myOwnRows}
+                pendingTokens={myPendingTokens}
+                recoveredDraft={roomApi.recoveredDraft}
+                disabled={room.phase !== 'playing' || waitingForNextTurn}
+                endsAt={room.endsAt}
+                revealedAnswer={activeRevealedAnswer}
+                onSubmitGuess={roomApi.submitGuess}
+                onNextPuzzle={
+                  isHost && (room.phase === 'round-result' || room.phase === 'finished')
+                    ? () => {
+                        if (room.format === 'duel1v1') {
+                          setCraftDraft([])
+                          setCraftCursor(0)
+                          roomApi.startDuelCrafting()
+                        } else {
+                          roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))
+                        }
+                      }
+                    : undefined
+                }
+                nextLabel={room.format === 'duel1v1' ? '다음 1:1 출제 대결 →' : '다음 판 시작 →'}
+                statusBanner={
+                  me?.solvedAt
+                    ? `축하합니다! ${me.solveRank}등으로 정답 (+${me.roundScore}점, 누적 ${me.totalScore}점)`
+                    : waitingBanner
+                      ? waitingBanner
+                      : room.phase === 'round-result' || room.phase === 'finished'
+                        ? '라운드가 종료되었습니다. 아래 정답과 해설을 확인하세요.'
+                        : null
+                }
+              />
+            )
+          })()}
         </div>
       ) : null}
     </div>

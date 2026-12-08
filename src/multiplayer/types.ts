@@ -28,7 +28,9 @@ export interface RevealedAnswer {
 }
 
 export interface PublicGuessRow {
-  /** Only populated when broadcasterRevealTokens is true OR for local player's own optimistic mirror */
+  /** Authoritative request ID linking a scored row back to the player's own submitted tokens */
+  reqId?: string
+  /** Only populated when broadcasterRevealTokens is true OR after round ends */
   tokens?: string[]
   signals: SignalColor[]
   submittedAt: number
@@ -90,6 +92,14 @@ export interface RoomState {
   phase: 'lobby' | 'crafting' | 'playing' | 'round-result' | 'finished'
   round: number
   roundId: string
+  /** Room state protocol version (2 = strict simultaneous turns with turnTargetIds & reqId) */
+  protocolVersion?: number
+  /** Current simultaneous turn number within the active round (starts at 1 while playing, 0 otherwise) */
+  turn: number
+  /** Snapshot of unsolved connected participant IDs expected to submit in the current turn */
+  turnTargetIds: string[]
+  /** Active unsolved player IDs who have already submitted for the current turn */
+  turnSubmittedIds: string[]
   settings: RoomSettings
   /** Sanitized puzzle info (no secret answer tokens) */
   publicPuzzle: PublicPuzzle | null

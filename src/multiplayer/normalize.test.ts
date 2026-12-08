@@ -48,6 +48,9 @@ describe('Firebase RTDB serialization & normalization', () => {
       phase: 'lobby',
       round: 0,
       roundId: 'lobby',
+      turn: 0,
+      turnTargetIds: [],
+      turnSubmittedIds: [],
       settings: { mode: 'classic', subject: 'all', timeLimitSec: 180, totalRounds: 5 },
       publicPuzzle: null,
       revealedAnswer: null,
@@ -96,6 +99,9 @@ describe('Firebase RTDB serialization & normalization', () => {
     // Normalize must restore every single field safely
     const hydrated = normalizeRoomState(wire)
     expect(hydrated.activeParticipantIds).toEqual([])
+    expect(hydrated.turnTargetIds).toEqual([])
+    expect(hydrated.turnSubmittedIds).toEqual([])
+    expect(hydrated.turn).toBe(0)
     expect(hydrated.duelPublicPuzzles).toEqual({})
     expect(hydrated.duelRevealedAnswers).toEqual({})
     expect(hydrated.publicPuzzle).toBeNull()
@@ -103,5 +109,41 @@ describe('Firebase RTDB serialization & normalization', () => {
     expect(hydrated.players['p-1'].rows).toEqual([])
     expect(hydrated.players['p-1'].solvedAt).toBeNull()
     expect(hydrated.players['p-1'].solveRank).toBeNull()
+  })
+
+  it('normalizes Firebase numeric-key maps, missing turn by phase, deduping, and reqId', () => {
+    const rawLobby = normalizeRoomState({
+      roomCode: 'TEST',
+      phase: 'lobby',
+    })
+    expect(rawLobby.turn).toBe(0)
+
+    const rawPlaying = normalizeRoomState({
+      roomCode: 'TEST',
+      phase: 'playing',
+      // Firebase numeric-key objects & duplicate/non-string noise
+      turnTargetIds: { 0: 'p1', 1: 'p2', 2: 'p1', 3: 42 as unknown as string } as unknown as string[],
+      turnSubmittedIds: ['p1', '', 'p1', null as unknown as string, 'p2'],
+      players: {
+        p1: {
+          playerId: 'p1',
+          name: 'A',
+          team: '',
+          role: 'player',
+          connected: true,
+          totalScore: 0,
+          roundScore: 0,
+          rows: {
+            0: { reqId: 'req-1', signals: ['green'], submittedAt: 100 },
+          } as unknown as RoomState['players']['p1']['rows'],
+          solvedAt: null,
+          solveRank: null,
+        },
+      },
+    })
+    expect(rawPlaying.turn).toBe(1)
+    expect(rawPlaying.turnTargetIds).toEqual(['p1', 'p2'])
+    expect(rawPlaying.turnSubmittedIds).toEqual(['p1', 'p2'])
+    expect(rawPlaying.players.p1.rows[0].reqId).toBe('req-1')
   })
 })

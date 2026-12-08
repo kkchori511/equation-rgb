@@ -90,12 +90,18 @@ function createFirebaseTransport(
   const inboxRef = ref(db, `rooms/${code}/inbox`)
   const presenceAllRef = ref(db, `rooms/${code}/presence`)
   const myPresenceRef = ref(db, `rooms/${code}/presence/${senderId}`)
+  const connectedRef = ref(db, '.info/connected')
 
   const unsubs: Unsubscribe[] = []
 
-  // Register live presence + automatic disconnect cleanup
-  void set(myPresenceRef, { online: true, ts: Date.now() })
-  void onDisconnect(myPresenceRef).set({ online: false, ts: Date.now() })
+  // Re-register presence + onDisconnect every time Firebase connects or reconnects
+  const connUnsub = onValue(connectedRef, (snap) => {
+    if (snap.val() !== true) return
+    void onDisconnect(myPresenceRef)
+      .set({ online: false, ts: Date.now() })
+      .then(() => set(myPresenceRef, { online: true, ts: Date.now() }))
+  })
+  unsubs.push(connUnsub)
 
   if (isHost) {
     // Clear stale inbox on room creation
@@ -153,11 +159,36 @@ function createFirebaseTransport(
   }
 }
 
-function createLocalBroadcastTransport(roomCode: string, senderId: string): RoomTransport {
+function createLocalBroadcastTransport(
+  roomCode: string,
+  senderId: string,
+  isHost: boolean,
+): RoomTransport {
   const code = roomCode.toUpperCase()
   const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`equation-rgb:${code}`) : null
   const stateListeners = new Set<(state: unknown) => void>()
   const actionListeners = new Set<(msg: TransportMessage) => void>()
+  const presenceListeners = new Set<(presence: Record<string, { online: boolean; ts: number }>) => void>()
+  const presenceMap: Record<string, { online: boolean; ts: number }> = {
+    [senderId]: { online: true, ts: Date.now() },
+  }
+
+  const notifyPresence = () => {
+    const snap = { ...presenceMap }
+    for (const fn of presenceListeners) fn(snap)
+  }
+
+  const handleBeforeUnload = () => {
+    bc?.postMessage({
+      type: 'peer_presence',
+      senderId,
+      payload: { online: false },
+      ts: Date.now(),
+    } satisfies TransportMessage)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', handleBeforeUnload)
+  }
 
   if (bc) {
     bc.onmessage = (ev) => {
@@ -165,10 +196,21 @@ function createLocalBroadcastTransport(roomCode: string, senderId: string): Room
       if (!msg || msg.senderId === senderId) return
       if (msg.type === 'state_sync') {
         for (const fn of stateListeners) fn(msg.payload)
-      } else {
+      } else if (msg.type === 'peer_presence') {
+        const online = Boolean((msg.payload as { online?: boolean } | null)?.online)
+        presenceMap[msg.senderId] = { online, ts: msg.ts }
+        notifyPresence()
+      } else if (isHost) {
+        presenceMap[msg.senderId] = { online: true, ts: msg.ts }
         for (const fn of actionListeners) fn(msg)
       }
     }
+    bc.postMessage({
+      type: 'peer_presence',
+      senderId,
+      payload: { online: true },
+      ts: Date.now(),
+    } satisfies TransportMessage)
   }
 
   return {
@@ -188,9 +230,23 @@ function createLocalBroadcastTransport(roomCode: string, senderId: string): Room
       actionListeners.add(handler)
       return () => actionListeners.delete(handler)
     },
+    onPresence(handler) {
+      presenceListeners.add(handler)
+      return () => presenceListeners.delete(handler)
+    },
     close() {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('beforeunload', handleBeforeUnload)
+      }
+      bc?.postMessage({
+        type: 'peer_presence',
+        senderId,
+        payload: { online: false },
+        ts: Date.now(),
+      } satisfies TransportMessage)
       stateListeners.clear()
       actionListeners.clear()
+      presenceListeners.clear()
       bc?.close()
     },
   }
@@ -199,6 +255,7 @@ function createLocalBroadcastTransport(roomCode: string, senderId: string): Room
 async function tryLanWebSocketTransport(
   roomCode: string,
   senderId: string,
+  isHost: boolean,
 ): Promise<RoomTransport | null> {
   if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return null
   const host = window.location.hostname
@@ -214,7 +271,8 @@ async function tryLanWebSocketTransport(
 
   const code = roomCode.toUpperCase()
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const url = `${proto}//${window.location.host}/ws-relay?room=${encodeURIComponent(code)}`
+  const roleParam = isHost ? 'host' : 'client'
+  const url = `${proto}//${window.location.host}/ws-relay?room=${encodeURIComponent(code)}&role=${roleParam}&clientId=${encodeURIComponent(senderId)}`
 
   return new Promise<RoomTransport | null>((resolve) => {
     let settled = false
@@ -233,6 +291,8 @@ async function tryLanWebSocketTransport(
 
     const stateListeners = new Set<(state: unknown) => void>()
     const actionListeners = new Set<(msg: TransportMessage) => void>()
+    const presenceListeners = new Set<(presence: Record<string, { online: boolean; ts: number }>) => void>()
+    let latestPresence: Record<string, { online: boolean; ts: number }> | null = null
 
     ws.onopen = () => {
       if (settled) return
@@ -244,7 +304,11 @@ async function tryLanWebSocketTransport(
           if (!msg || msg.senderId === senderId) return
           if (msg.type === 'state_sync') {
             for (const fn of stateListeners) fn(msg.payload)
-          } else {
+          } else if (msg.type === 'presence_sync') {
+            const pMap = (msg.payload as Record<string, { online: boolean; ts: number }> | null) ?? {}
+            latestPresence = pMap
+            for (const fn of presenceListeners) fn(pMap)
+          } else if (isHost) {
             for (const fn of actionListeners) fn(msg)
           }
         } catch {
@@ -272,9 +336,15 @@ async function tryLanWebSocketTransport(
           actionListeners.add(handler)
           return () => actionListeners.delete(handler)
         },
+        onPresence(handler) {
+          presenceListeners.add(handler)
+          if (latestPresence) handler(latestPresence)
+          return () => presenceListeners.delete(handler)
+        },
         close() {
           stateListeners.clear()
           actionListeners.clear()
+          presenceListeners.clear()
           try {
             ws.close()
           } catch {
@@ -304,8 +374,8 @@ export async function connectRoomTransport(
     return createFirebaseTransport(roomCode, senderId, isHost, db)
   }
 
-  const lan = await tryLanWebSocketTransport(roomCode, senderId)
+  const lan = await tryLanWebSocketTransport(roomCode, senderId, isHost)
   if (lan) return lan
 
-  return createLocalBroadcastTransport(roomCode, senderId)
+  return createLocalBroadcastTransport(roomCode, senderId, isHost)
 }

@@ -1,11 +1,12 @@
 import { Play, Crown, RotateCcw } from 'lucide-react'
 import { resolveSlotPlayerId } from '../multiplayer/useRoom'
-import type { PlayerProgress, TournamentBracket, TournamentMatch } from '../multiplayer/types'
+import type { PlayerProgress, RoomState, TournamentBracket, TournamentMatch } from '../multiplayer/types'
 
 interface BracketViewProps {
   bracket: TournamentBracket
   players: Record<string, PlayerProgress>
   isHost: boolean
+  roomPhase?: RoomState['phase']
   onAssignSlot?: (seedSlotId: string, realPlayerId: string | null) => void
   onStartMatch?: (matchId: string) => void
   onForceWinner?: (matchId: string, winnerSlotId: string) => void
@@ -25,6 +26,7 @@ export function BracketView({
   bracket,
   players,
   isHost,
+  roomPhase,
   onAssignSlot,
   onStartMatch,
   onForceWinner,
@@ -116,7 +118,9 @@ export function BracketView({
                     <div className="bracket-match-head">
                       <span className="match-badge">
                         {m.status === 'active'
-                          ? '경기 중'
+                          ? roomPhase === 'round-result'
+                            ? '시간 만료, 판정 대기'
+                            : '경기 중'
                           : m.isBye
                             ? '부전승'
                             : m.status === 'done'

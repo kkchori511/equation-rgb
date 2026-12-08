@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Eye, EyeOff, Trophy, Timer, Users, Radio, Award, LayoutGrid, Rows3 } from 'lucide-react'
 import { aggregateClassStandings } from '../multiplayer/tournament'
+import { getWaitingTurnTargets } from '../multiplayer/turnEngine'
 import { resolveSlotPlayerId } from '../multiplayer/useRoom'
 import type { PlayerProgress, RoomState } from '../multiplayer/types'
 import { SignalTile } from './SignalTile'
@@ -13,6 +14,7 @@ interface BroadcasterViewProps {
   isHost: boolean
   onToggleReveal?: () => void
   onStartNextRound?: () => void
+  onForceRevealTurn?: () => void
   onEndRound?: () => void
   onAssignSlot?: (seedSlotId: string, realPlayerId: string | null) => void
   onStartMatch?: (matchId: string) => void
@@ -32,6 +34,7 @@ export function BroadcasterView({
   isHost,
   onToggleReveal,
   onStartNextRound,
+  onForceRevealTurn,
   onEndRound,
   onAssignSlot,
   onStartMatch,
@@ -100,6 +103,8 @@ export function BroadcasterView({
             {medal && <span className="bc-medal">{medal}</span>}
             {p.solvedAt ? (
               <span className="bc-solved-pill">{p.rows.length}회 만에 정답 (+{p.roundScore}점)</span>
+            ) : room.phase === 'playing' && room.turnSubmittedIds.includes(p.playerId) ? (
+              <span className="bc-submitted-pill">{room.turn}회차 제출 완료</span>
             ) : (
               <span className="bc-try-pill">{p.rows.length}회 시도</span>
             )}
@@ -162,6 +167,8 @@ export function BroadcasterView({
 
     if (room.phase === 'round-result' || room.phase === 'finished') {
       if (room.format === 'tournament' && room.bracket) {
+        // Do not celebrate a previous match if the current match timed out without a winner
+        if (room.bracket.activeMatchId) return null
         const doneMatches = room.bracket.matches.filter((m) => m.status === 'done' && !m.isBye && m.winnerId)
         const latest = doneMatches[doneMatches.length - 1]
         if (latest?.winnerId) {
@@ -249,6 +256,17 @@ export function BroadcasterView({
               {playerList.length}명 중 {solvedCount}명 정답
             </span>
           )}
+          {room.phase === 'playing' && (() => {
+            const waitingUnsolved = getWaitingTurnTargets(room)
+            const submittedCount = waitingUnsolved.filter((p) =>
+              room.turnSubmittedIds.includes(p.playerId),
+            ).length
+            return (
+              <span className="bc-turn-counter">
+                {room.turn}회차 제출 {submittedCount}/{waitingUnsolved.length}명
+              </span>
+            )
+          })()}
           <span
             className={`bc-timer-chip bc-timer-lg ${remainingSec <= 20 && room.phase === 'playing' ? 'urgent' : ''}`}
           >
@@ -271,6 +289,11 @@ export function BroadcasterView({
             <button type="button" className="btn-ghost btn-sm" onClick={onToggleReveal}>
               {room.broadcasterRevealTokens ? <Eye size={15} /> : <EyeOff size={15} />}
               {room.broadcasterRevealTokens ? '수식 공개 중' : '신호등만 표시'}
+            </button>
+          )}
+          {isHost && room.phase === 'playing' && room.turnSubmittedIds.length > 0 && onForceRevealTurn && (
+            <button type="button" className="btn-primary btn-sm" onClick={onForceRevealTurn}>
+              현재 턴 바로 공개
             </button>
           )}
           {isHost && room.phase === 'playing' && onEndRound && (
@@ -319,6 +342,12 @@ export function BroadcasterView({
       {/* Tournament Arena + Bracket */}
       {room.format === 'tournament' && room.bracket ? (
         <div className="bc-tournament-layout">
+          {room.phase === 'round-result' && room.bracket.activeMatchId && (
+            <div className="status-banner" role="status">
+              제한 시간이 만료되어 정답자가 없습니다. 대진표에서 <strong>승리 확정</strong> 또는{' '}
+              <strong>재경기</strong>를 선택해 주세요.
+            </div>
+          )}
           {activeMatch && arenaPlayerA && arenaPlayerB && (
             <div className="bc-arena">
               {renderPlayerCard(arenaPlayerA, true, arenaLabelA)}
@@ -331,6 +360,7 @@ export function BroadcasterView({
             bracket={room.bracket}
             players={room.players}
             isHost={isHost}
+            roomPhase={room.phase}
             onAssignSlot={onAssignSlot}
             onStartMatch={onStartMatch}
             onForceWinner={onForceWinner}

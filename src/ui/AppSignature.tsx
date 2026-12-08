@@ -4,7 +4,7 @@ import pkg from '../../package.json'
 
 export const APP_NAME = '수식 신호등'
 export const APP_SUBTITLE = 'Equation RGB'
-export const APP_VERSION = `v${pkg.version} 베타`
+export const APP_VERSION = `v${pkg.version}`
 
 export function AppSignature() {
   const [open, setOpen] = useState(false)

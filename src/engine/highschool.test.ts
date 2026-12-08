@@ -42,6 +42,7 @@ describe('2022 curriculum high school math engine', () => {
         for (const tok of puzzle.tokens) {
           expect(allowed.has(tok)).toBe(true)
         }
+        expect(puzzle.given, `missing given for ${puzzle.id}`).toBeTruthy()
         if (puzzle.given) {
           expect(puzzle.given).not.toMatch(/\{[a-zA-Z0-9_]+\}/)
         }

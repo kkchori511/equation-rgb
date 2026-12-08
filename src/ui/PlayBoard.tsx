@@ -23,6 +23,10 @@ interface PlayBoardProps {
   puzzle: PlayablePuzzleMeta
   keyGroups: TokenKeyGroup[]
   rows: GuessRow[]
+  /** Tokens already submitted by the local player for the current simultaneous turn while waiting */
+  pendingTokens?: string[] | null
+  /** Restored draft if an in-flight guess was not accepted (e.g. turn force-revealed before arrival) */
+  recoveredDraft?: { key: string; tokens: string[] } | null
   disabled?: boolean
   showHintButton?: boolean
   /** Optional authoritative round deadline timestamp (ms) */
@@ -46,6 +50,8 @@ export function PlayBoard({
   puzzle,
   keyGroups,
   rows,
+  pendingTokens = null,
+  recoveredDraft = null,
   disabled = false,
   showHintButton = true,
   endsAt = null,
@@ -74,6 +80,13 @@ export function PlayBoard({
     }
   }, [puzzle.id, puzzle.tokenLength])
 
+  // Restore draft automatically if an in-flight submission was not accepted in time
+  useEffect(() => {
+    if (!recoveredDraft || recoveredDraft.tokens.length !== puzzle.tokenLength) return
+    setDraft([...recoveredDraft.tokens])
+    setCursor(puzzle.tokenLength)
+  }, [recoveredDraft, puzzle.tokenLength])
+
   // Live student countdown clock when endsAt is provided
   useEffect(() => {
     if (!endsAt || disabled) return
@@ -81,18 +94,19 @@ export function PlayBoard({
     return () => window.clearInterval(id)
   }, [endsAt, disabled])
 
-  // After submitting a row, keep latest input row visible at bottom
+  // After submitting a row or entering pending wait, keep latest row visible at bottom
   useEffect(() => {
     const scroller = gridScrollRef.current
     if (!scroller) return
     scroller.scrollTo({ left: 0, top: scroller.scrollHeight, behavior: 'smooth' })
-  }, [rows.length])
+  }, [rows.length, pendingTokens])
 
   const solvedRow = useMemo(() => rows.find((r) => r.isSolved), [rows])
   const isSolved = Boolean(solvedRow)
   const remainingSec = endsAt ? Math.max(0, Math.ceil((endsAt - now) / 1000)) : null
   const timedOut = remainingSec !== null && remainingSec <= 0
-  const locked = disabled || isSolved || timedOut
+  const isWaitingTurn = Boolean(pendingTokens)
+  const locked = disabled || isSolved || timedOut || isWaitingTurn
 
   useEffect(() => {
     if (isSolved) playSolveFanfare()
@@ -312,7 +326,17 @@ export function PlayBoard({
             </div>
           ))}
 
-          {!isSolved && !disabled && !timedOut && (
+          {pendingTokens && !isSolved && !disabled && !timedOut && (
+            <div className="signal-row signal-row-pending" aria-label="현재 턴 제출 완료, 결과 대기 중">
+              <div className="signal-row-cells">
+                {pendingTokens.map((tok, cIdx) => (
+                  <SignalTile key={cIdx} index={cIdx} token={tok} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!isSolved && !disabled && !timedOut && !pendingTokens && (
             <div className={`signal-row signal-row-input ${shake ? 'shake' : ''}`}>
               <div className="signal-row-cells">
                 {draft.map((tok, cIdx) => (

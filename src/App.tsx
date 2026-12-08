@@ -30,6 +30,7 @@ import { AppSignature } from './ui/AppSignature'
 import { MultiplayerHub } from './ui/MultiplayerHub'
 import { PlayBoard } from './ui/PlayBoard'
 import { SignalTile } from './ui/SignalTile'
+import { MathEquation } from './ui/MathToken'
 import { isSoundMuted, setSoundMuted } from './ui/sound'
 
 type Screen = 'home' | 'solo' | 'challenge' | 'multi'
@@ -523,7 +524,9 @@ export function App() {
 
             {revealedAnswer && (
               <div className="reveal-inline-card">
-                <strong>정답: {puzzle.tokens.join(' ')}</strong>
+                <strong className="reveal-inline-eq">
+                  정답: <MathEquation tokens={puzzle.tokens} />
+                </strong>
                 {puzzle.explanation && <span>{puzzle.explanation}</span>}
               </div>
             )}
@@ -609,6 +612,11 @@ export function App() {
                 <strong>고등수학 모드</strong>: <code>sin</code>, <code>log</code>, <code>lim</code>,{' '}
                 <code>∫</code> 같은 기호가 1칸(토큰)으로 처리되며, 문제 상단에 단원 조건과 칸 수가
                 안내됩니다.
+              </li>
+              <li>
+                <strong>고등수학 표기 규칙</strong>: 로그의 밑과 수열의 항 번호는 아래첨자{' '}
+                <code>_</code>로 표기하고(예: <code>log_2(8)</code>, <code>a_n</code>), 단항식
+                부정적분은 칸 수 제약으로 피적분함수 괄호를 생략해 입력합니다.
               </li>
               <li>
                 <strong>반 대항전과 중계 화면</strong>: 방을 만들고 전자칠판에서 같은 방 코드로

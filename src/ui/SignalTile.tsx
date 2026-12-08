@@ -1,4 +1,5 @@
 import type { SignalColor } from '../engine/types'
+import { MathToken, getTokenAriaLabel, getTokenSizeClass } from './MathToken'
 
 interface SignalTileProps {
   token?: string
@@ -26,11 +27,10 @@ export function SignalTile({
   onClick,
 }: SignalTileProps) {
   const stateClass = signal ? `tile-${signal}` : token ? 'tile-filled' : 'tile-empty'
-  const lenClass =
-    !hiddenToken && token.length >= 3 ? 'tile-tok-sm' : token.length === 2 ? 'tile-tok-md' : ''
+  const lenClass = !hiddenToken ? getTokenSizeClass(token) : ''
 
   const posPrefix = index !== undefined ? `${index + 1}번째 칸, ` : ''
-  const tokenDesc = hiddenToken ? '숨김' : token || '빈 칸'
+  const tokenDesc = hiddenToken ? '숨김' : getTokenAriaLabel(token)
   const stateDesc = signal ? `, ${SIGNAL_LABEL[signal]}` : ''
   const ariaLabel = `${posPrefix}${tokenDesc}${stateDesc}`
 
@@ -43,7 +43,7 @@ export function SignalTile({
       aria-label={ariaLabel}
     >
       <span className="sig-tile-gloss" aria-hidden="true" />
-      <span className="sig-tile-text">{hiddenToken ? '' : token}</span>
+      <span className="sig-tile-text">{hiddenToken ? '' : <MathToken token={token} />}</span>
     </button>
   )
 }

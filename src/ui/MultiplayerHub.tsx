@@ -23,6 +23,7 @@ import type { UseRoomReturn } from '../multiplayer/useRoom'
 import { BroadcasterView } from './BroadcasterView'
 import { PlayBoard } from './PlayBoard'
 import { SignalTile } from './SignalTile'
+import { MathToken, getTokenAriaLabel, isRichToken, isWideKeyToken } from './MathToken'
 import { VictoryFireworks } from './VictoryFireworks'
 
 interface MultiplayerHubProps {
@@ -812,15 +813,16 @@ export function MultiplayerHub({
                       </button>
                     </div>
 
-                    {/* Live assembled token preview — cols always match rendered tiles, tap any tile to edit */}
+                    {/* Live assembled token preview — fits 100% width, tap any tile to edit */}
                     <div ref={customPreviewRef} className="composer-preview-scroll">
                       <div
-                        className="composer-preview-row"
+                        className={`composer-preview-row ${customPreviewLen >= 11 ? 'composer-preview-dense' : ''}`}
                         style={{ ['--cols' as string]: customPreviewLen }}
                       >
                         {Array.from({ length: customPreviewLen }, (_, i) => (
                           <div
                             key={i}
+                            className="preview-tile-slot"
                             ref={(el) => {
                               customTileRefs.current[i] = el
                             }}
@@ -846,7 +848,8 @@ export function MultiplayerHub({
                               <button
                                 key={tok}
                                 type="button"
-                                className={`key-btn ${tok.length >= 3 ? 'key-wide' : ''}`}
+                                className={`key-btn ${isWideKeyToken(tok) ? 'key-wide' : ''} ${isRichToken(tok) ? 'key-rich' : ''}`}
+                                aria-label={getTokenAriaLabel(tok)}
                                 onClick={() => {
                                   if (customCursor < customTokens.length) {
                                     const next = [...customTokens]
@@ -862,7 +865,7 @@ export function MultiplayerHub({
                                   }
                                 }}
                               >
-                                {tok}
+                                <MathToken token={tok} />
                               </button>
                             ))}
                           </div>
@@ -1002,12 +1005,13 @@ export function MultiplayerHub({
 
           <div ref={craftPreviewRef} className="composer-preview-scroll">
             <div
-              className="composer-preview-row"
+              className={`composer-preview-row ${duelFixedLen >= 11 ? 'composer-preview-dense' : ''}`}
               style={{ ['--cols' as string]: duelFixedLen }}
             >
               {Array.from({ length: duelFixedLen }, (_, i) => (
                 <div
                   key={i}
+                  className="preview-tile-slot"
                   ref={(el) => {
                     craftTileRefs.current[i] = el
                   }}
@@ -1032,7 +1036,8 @@ export function MultiplayerHub({
                     <button
                       key={tok}
                       type="button"
-                      className={`key-btn ${tok.length >= 3 ? 'key-wide' : ''}`}
+                      className={`key-btn ${isWideKeyToken(tok) ? 'key-wide' : ''} ${isRichToken(tok) ? 'key-rich' : ''}`}
+                      aria-label={getTokenAriaLabel(tok)}
                       onClick={() => {
                         setCraftError(null)
                         if (craftCursor < craftDraft.length) {
@@ -1047,7 +1052,7 @@ export function MultiplayerHub({
                         }
                       }}
                     >
-                      {tok}
+                      <MathToken token={tok} />
                     </button>
                   ))}
                 </div>

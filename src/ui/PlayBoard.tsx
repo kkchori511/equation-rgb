@@ -4,6 +4,7 @@ import { computeKeypadSignals, normalizeClassicToken } from '../engine/signal'
 import type { GameMode, GuessRow, SubjectId, TokenKeyGroup } from '../engine/types'
 import type { RevealedAnswer } from '../multiplayer/types'
 import { SignalTile } from './SignalTile'
+import { MathEquation } from './MathToken'
 import { TokenKeypad } from './TokenKeypad'
 import { playBackspace, playError, playSolveFanfare, playSubmit, playTap } from './sound'
 
@@ -60,20 +61,8 @@ export function PlayBoard({
   const [hintOpen, setHintOpen] = useState(false)
   const [shake, setShake] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  const [scrollCue, setScrollCue] = useState({ left: false, right: false })
 
   const gridScrollRef = useRef<HTMLDivElement | null>(null)
-  const activeCellRefs = useRef<(HTMLDivElement | null)[]>([])
-
-  const updateScrollCue = useCallback(() => {
-    const scroller = gridScrollRef.current
-    if (!scroller) return
-    const maxLeft = scroller.scrollWidth - scroller.clientWidth
-    setScrollCue({
-      left: scroller.scrollLeft > 4,
-      right: maxLeft - scroller.scrollLeft > 4,
-    })
-  }, [])
 
   // Reset draft whenever puzzle changes
   useEffect(() => {
@@ -83,8 +72,7 @@ export function PlayBoard({
     if (gridScrollRef.current) {
       gridScrollRef.current.scrollTo({ left: 0, top: 0 })
     }
-    updateScrollCue()
-  }, [puzzle.id, puzzle.tokenLength, updateScrollCue])
+  }, [puzzle.id, puzzle.tokenLength])
 
   // Live student countdown clock when endsAt is provided
   useEffect(() => {
@@ -93,40 +81,12 @@ export function PlayBoard({
     return () => window.clearInterval(id)
   }, [endsAt, disabled])
 
-  // Keep active cell horizontally visible inside .signal-grid-scroll without jerking page vertical scroll
-  useEffect(() => {
-    const scroller = gridScrollRef.current
-    const idx = Math.min(cursor, targetLen - 1)
-    const el = activeCellRefs.current[idx]
-    if (!scroller || !el) return
-    const scRect = scroller.getBoundingClientRect()
-    const elRect = el.getBoundingClientRect()
-    const pad = 16
-    if (elRect.left < scRect.left + pad) {
-      const nextLeft = Math.max(0, scroller.scrollLeft - (scRect.left + pad - elRect.left))
-      scroller.scrollTo({ left: nextLeft, behavior: 'smooth' })
-    } else if (elRect.right > scRect.right - pad) {
-      const nextLeft = scroller.scrollLeft + (elRect.right - (scRect.right - pad))
-      scroller.scrollTo({ left: nextLeft, behavior: 'smooth' })
-    }
-    const t = window.setTimeout(updateScrollCue, 180)
-    return () => window.clearTimeout(t)
-  }, [cursor, targetLen, updateScrollCue])
-
-  // After submitting a row, keep latest input row visible at bottom and reset horizontal scroll to col 1
+  // After submitting a row, keep latest input row visible at bottom
   useEffect(() => {
     const scroller = gridScrollRef.current
     if (!scroller) return
     scroller.scrollTo({ left: 0, top: scroller.scrollHeight, behavior: 'smooth' })
-    const t = window.setTimeout(updateScrollCue, 180)
-    return () => window.clearTimeout(t)
-  }, [rows.length, updateScrollCue])
-
-  useEffect(() => {
-    updateScrollCue()
-    window.addEventListener('resize', updateScrollCue)
-    return () => window.removeEventListener('resize', updateScrollCue)
-  }, [updateScrollCue, targetLen])
+  }, [rows.length])
 
   const solvedRow = useMemo(() => rows.find((r) => r.isSolved), [rows])
   const isSolved = Boolean(solvedRow)
@@ -336,34 +296,14 @@ export function PlayBoard({
         </div>
       )}
 
-      {targetLen >= 11 && !showRevealCard && (
-        <div className="grid-position-bar" aria-live="polite">
-          <span>
-            입력 칸 <strong>{Math.min(cursor + 1, targetLen)}</strong> / {targetLen}
-          </span>
-          {(scrollCue.left || scrollCue.right) && (
-            <span className="grid-scroll-cue">
-              {scrollCue.left ? '← 왼쪽에 칸 더 있음' : ''}
-              {scrollCue.left && scrollCue.right ? '  ' : ''}
-              {scrollCue.right ? '오른쪽에 칸 더 있음 →' : ''}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Unified horizontal scroll container so 11~13 token boards stay aligned & readable on 375px phones */}
-      <div
-        ref={gridScrollRef}
-        className="signal-grid-scroll"
-        onScroll={updateScrollCue}
-      >
+      {/* Full-width responsive grid so 9~13 token boards always fit within smartphone screen width */}
+      <div ref={gridScrollRef} className="signal-grid-scroll">
         <div
-          className={`signal-grid ${targetLen >= 11 ? 'signal-grid-wide' : ''}`}
+          className={`signal-grid ${targetLen >= 11 ? 'signal-grid-dense' : ''}`}
           style={{ ['--cols' as string]: targetLen }}
         >
           {rows.map((row, rIdx) => (
             <div key={rIdx} className="signal-row">
-              <span className="row-num">{rIdx + 1}</span>
               <div className="signal-row-cells">
                 {row.tokens.map((tok, cIdx) => (
                   <SignalTile key={cIdx} index={cIdx} token={tok} signal={row.signals[cIdx]} />
@@ -374,22 +314,15 @@ export function PlayBoard({
 
           {!isSolved && !disabled && !timedOut && (
             <div className={`signal-row signal-row-input ${shake ? 'shake' : ''}`}>
-              <span className="row-num">{rows.length + 1}</span>
               <div className="signal-row-cells">
                 {draft.map((tok, cIdx) => (
-                  <div
+                  <SignalTile
                     key={cIdx}
-                    ref={(el) => {
-                      activeCellRefs.current[cIdx] = el
-                    }}
-                  >
-                    <SignalTile
-                      index={cIdx}
-                      token={tok}
-                      active={cursor === cIdx}
-                      onClick={() => setCursor(cIdx)}
-                    />
-                  </div>
+                    index={cIdx}
+                    token={tok}
+                    active={cursor === cIdx}
+                    onClick={() => setCursor(cIdx)}
+                  />
                 ))}
               </div>
             </div>
@@ -418,7 +351,9 @@ export function PlayBoard({
           </div>
 
           {revealedAnswer && (
-            <div className="solved-equation">{revealedAnswer.tokens.join(' ')}</div>
+            <div className="solved-equation">
+              <MathEquation tokens={revealedAnswer.tokens} />
+            </div>
           )}
 
           {revealedAnswer?.explanation && (

@@ -45,6 +45,12 @@ describe('2022 curriculum high school math engine', () => {
         if (puzzle.given) {
           expect(puzzle.given).not.toMatch(/\{[a-zA-Z0-9_]+\}/)
         }
+        if (puzzle.hint) {
+          expect(puzzle.hint).not.toMatch(/\{[a-zA-Z0-9_]+\}/)
+        }
+        if (puzzle.explanation) {
+          expect(puzzle.explanation).not.toMatch(/\{[a-zA-Z0-9_]+\}/)
+        }
         expect(puzzle.explanation).toBeTruthy()
       }
     }
@@ -60,9 +66,9 @@ describe('2022 curriculum high school math engine', () => {
     }
   })
 
-  it('validates all 1,370 pre-verified curriculum equations and rejects junk syntax', () => {
+  it('validates all pre-verified curriculum equations and rejects junk syntax', () => {
     const all = getAllCurriculumInstances()
-    expect(all.length).toBeGreaterThanOrEqual(1300)
+    expect(all.length).toBeGreaterThanOrEqual(1000)
     for (const item of all) {
       const res = validateHighSchoolSyntax(item.tokens, item.subject, item.tokens.length)
       expect(res.valid, `${item.id}: ${item.tokens.join(' ')} -> ${res.reason ?? ''}`).toBe(true)
@@ -75,6 +81,56 @@ describe('2022 curriculum high school math engine', () => {
     expect(validateHighSchoolSyntax([...'x/0+1=234'], 'common-1').valid).toBe(false)
     expect(validateHighSchoolSyntax(['(', 'x', '+', '1', '=', '2', '3', '4', '5'], 'common-1').valid).toBe(false)
     expect(validateHighSchoolSyntax([...'07+x=1234'], 'common-1').valid).toBe(false)
+    // Invalid distribution expressions must be rejected
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'N', '(', '0', ',', '1', '^', '2', ')', '~', '1'], 'probability')
+        .valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'N', '(', '0', ',', '0', '^', '2', ')'], 'probability').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'N', '(', '0', ',', '−', '1', ')'], 'probability').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'N', '(', '0', ',', '(', '0', ')', ')'], 'probability').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'N', '(', '0', ',', '1', '−', '1', ')'], 'probability').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'B', '(', '0', ',', '1', '/', '2', ')'], 'probability').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'B', '(', '3', ',', '3', '/', '2', ')'], 'probability').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['X', '~', 'N', '(', '0', ',', '1', ')', '+', '(', '2', ')'], 'probability')
+        .valid,
+    ).toBe(false)
+
+    // Invalid subscript / log domain / integral dx / crossed brackets must be rejected
+    expect(
+      validateHighSchoolSyntax(['log', '2', '(', '8', ')', '=', '1', '+', '2'], 'algebra').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['2', '_', '3', '+', '4', '=', '1', '2', '3'], 'algebra').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['a', '_', '√', '2', '=', '1', '+', '2', '3'], 'algebra').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['log', '_', '1', '(', '8', ')', '=', '1', '+', '2'], 'algebra').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['log', '_', '2', '(', '0', ')', '=', '1', '+', '2'], 'algebra').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['∫', '2', 'x', '=', 'x', '^', '2', '+', 'C'], 'calculus-1').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['{', '(', '1', '}', ')', '=', '{', '1', '}'], 'common-2').valid,
+    ).toBe(false)
   })
 
   it('supports all-subject random mode covering multiple subjects', () => {

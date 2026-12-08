@@ -4,6 +4,7 @@ import { aggregateClassStandings } from '../multiplayer/tournament'
 import { resolveSlotPlayerId } from '../multiplayer/useRoom'
 import type { PlayerProgress, RoomState } from '../multiplayer/types'
 import { SignalTile } from './SignalTile'
+import { MathEquation } from './MathToken'
 import { BracketView } from './BracketView'
 import { VictoryFireworks } from './VictoryFireworks'
 
@@ -306,7 +307,9 @@ export function BroadcasterView({
               ))}
             </div>
           </div>
-          <div className="bc-reveal-text">{room.revealedAnswer.tokens.join(' ')}</div>
+          <div className="bc-reveal-text">
+            <MathEquation tokens={room.revealedAnswer.tokens} />
+          </div>
           {room.revealedAnswer.explanation && (
             <p className="bc-reveal-explain">{room.revealedAnswer.explanation}</p>
           )}

@@ -1,5 +1,6 @@
 import { Delete, CornerDownLeft, RotateCcw } from 'lucide-react'
 import type { SignalColor, TokenKeyGroup } from '../engine/types'
+import { MathToken, getTokenAriaLabel, isRichToken, isWideKeyToken } from './MathToken'
 
 interface TokenKeypadProps {
   groups: TokenKeyGroup[]
@@ -31,16 +32,18 @@ export function TokenKeypad({
             {group.tokens.map((tok) => {
               const sig = keySignals[tok]
               const cls = sig ? `key-${sig}` : ''
-              const wide = tok.length >= 3 ? 'key-wide' : ''
+              const wide = isWideKeyToken(tok) ? 'key-wide' : ''
+              const rich = isRichToken(tok) ? 'key-rich' : ''
               return (
                 <button
                   key={tok}
                   type="button"
-                  className={`key-btn ${cls} ${wide}`}
+                  className={`key-btn ${cls} ${wide} ${rich}`}
+                  aria-label={getTokenAriaLabel(tok)}
                   disabled={disabled}
                   onClick={() => onToken(tok)}
                 >
-                  {tok}
+                  <MathToken token={tok} />
                 </button>
               )
             })}

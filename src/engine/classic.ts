@@ -447,10 +447,10 @@ export function generateClassicPuzzle(rng: () => number = Math.random): Puzzle {
       id: `classic-${Date.now()}-${Math.floor(rng() * 1e6)}`,
       mode: 'classic',
       subject: 'all',
-      unit: '클래식 9칸 수식',
-      title: '사칙연산 + 거듭제곱',
+      unit: '클래식',
+      title: '사칙연산과 거듭제곱',
       tokens,
-      explanation: `연산 우선순위(거듭제곱 ^ → 곱셈·나눗셈 → 덧셈·뺄셈)에 따라 ${eq} 이 성립합니다.`,
+      explanation: `거듭제곱, 곱셈과 나눗셈, 덧셈과 뺄셈 순서로 계산하면 등식이 성립합니다. (${eq})`,
     }
   }
 
@@ -460,9 +460,9 @@ export function generateClassicPuzzle(rng: () => number = Math.random): Puzzle {
     id: `classic-fb-${Date.now()}`,
     mode: 'classic',
     subject: 'all',
-    unit: '클래식 9칸 수식',
-    title: '사칙연산 + 거듭제곱',
+    unit: '클래식',
+    title: '사칙연산과 거듭제곱',
     tokens: [...fallback],
-    explanation: `연산 우선순위(거듭제곱 ^ → 곱셈·나눗셈 → 덧셈·뺄셈)에 따라 ${fallback} 이 성립합니다.`,
+    explanation: `거듭제곱, 곱셈과 나눗셈, 덧셈과 뺄셈 순서로 계산하면 등식이 성립합니다. (${fallback})`,
   }
 }

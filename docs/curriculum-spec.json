@@ -583,7 +583,7 @@
       },
       "given": "A=[{a}, 1]은 행, B=[{b}, 1]ᵀ는 열이다. AB의 (1,1) 성분을 쓴다.",
       "hint": "A의 첫째 행과 B의 첫째 열을 짝지어 곱한다.",
-      "explanation": "AB의 (1,1) 성분은 a·b+1·1이다."
+      "explanation": "AB의 (1,1) 성분은 a×b+1×1이다."
     },
     {
       "id": "common-2.circle-origin",
@@ -1102,7 +1102,7 @@
       },
       "given": "밑이 같은 두 거듭제곱을 작은 지수부터 곱한다.",
       "hint": "밑을 유지하고 지수의 변화를 본다.",
-      "explanation": "a^p·a^q=a^(p+q)이다."
+      "explanation": "a^p×a^q=a^(p+q)이다."
     },
     {
       "id": "algebra.log-definition",
@@ -2252,7 +2252,7 @@
       },
       "given": "x>0에서 자연로그의 진수에 양의 상수배가 있다.",
       "hint": "바깥 함수의 도함수에 안쪽 함수의 도함수를 곱한다.",
-      "explanation": "ln(ax)를 미분하면 (1/(ax))·a가 되어 1/x로 약분된다."
+      "explanation": "ln(ax)를 미분하면 (1/(ax))×a가 되어 1/x로 약분된다."
     },
     {
       "id": "calculus-2.reciprocal-derivative",
@@ -2559,7 +2559,7 @@
         "allowedTuples": [[1, 2], [2, 4], [3, 6], [4, 8]],
         "math": "p=a>0인 y²=4px 위의 (a,2a)에서 접선 기울기는 1."
       },
-      "given": "y²=4·{a}x 위의 점 ({a},{b})에서 접선을 쓴다. 기울기 1을 표시한다.",
+      "given": "y²=4×{a}x 위의 점 ({a},{b})에서 접선을 쓴다. 기울기 1을 표시한다.",
       "hint": "직선식을 포물선에 대입하고 중근 조건을 사용한다.",
       "explanation": "기울기 m≠0인 y=mx+(2−m)a를 대입하면 판별식은 16a²(m−1)²이다. 0이 되는 m=1이 접선의 기울기다."
     },

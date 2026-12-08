@@ -60,15 +60,31 @@ export function PlayBoard({
   const [hintOpen, setHintOpen] = useState(false)
   const [shake, setShake] = useState(false)
   const [now, setNow] = useState(() => Date.now())
+  const [scrollCue, setScrollCue] = useState({ left: false, right: false })
 
+  const gridScrollRef = useRef<HTMLDivElement | null>(null)
   const activeCellRefs = useRef<(HTMLDivElement | null)[]>([])
+
+  const updateScrollCue = useCallback(() => {
+    const scroller = gridScrollRef.current
+    if (!scroller) return
+    const maxLeft = scroller.scrollWidth - scroller.clientWidth
+    setScrollCue({
+      left: scroller.scrollLeft > 4,
+      right: maxLeft - scroller.scrollLeft > 4,
+    })
+  }, [])
 
   // Reset draft whenever puzzle changes
   useEffect(() => {
     setDraft(new Array<string>(puzzle.tokenLength).fill(''))
     setCursor(0)
     setHintOpen(false)
-  }, [puzzle.id, puzzle.tokenLength])
+    if (gridScrollRef.current) {
+      gridScrollRef.current.scrollTo({ left: 0, top: 0 })
+    }
+    updateScrollCue()
+  }, [puzzle.id, puzzle.tokenLength, updateScrollCue])
 
   // Live student countdown clock when endsAt is provided
   useEffect(() => {
@@ -77,14 +93,40 @@ export function PlayBoard({
     return () => window.clearInterval(id)
   }, [endsAt, disabled])
 
-  // Keep active cell scrolled into view on narrow mobile screens (13-token equations)
+  // Keep active cell horizontally visible inside .signal-grid-scroll without jerking page vertical scroll
   useEffect(() => {
+    const scroller = gridScrollRef.current
     const idx = Math.min(cursor, targetLen - 1)
     const el = activeCellRefs.current[idx]
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+    if (!scroller || !el) return
+    const scRect = scroller.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const pad = 16
+    if (elRect.left < scRect.left + pad) {
+      const nextLeft = Math.max(0, scroller.scrollLeft - (scRect.left + pad - elRect.left))
+      scroller.scrollTo({ left: nextLeft, behavior: 'smooth' })
+    } else if (elRect.right > scRect.right - pad) {
+      const nextLeft = scroller.scrollLeft + (elRect.right - (scRect.right - pad))
+      scroller.scrollTo({ left: nextLeft, behavior: 'smooth' })
     }
-  }, [cursor, targetLen])
+    const t = window.setTimeout(updateScrollCue, 180)
+    return () => window.clearTimeout(t)
+  }, [cursor, targetLen, updateScrollCue])
+
+  // After submitting a row, keep latest input row visible at bottom and reset horizontal scroll to col 1
+  useEffect(() => {
+    const scroller = gridScrollRef.current
+    if (!scroller) return
+    scroller.scrollTo({ left: 0, top: scroller.scrollHeight, behavior: 'smooth' })
+    const t = window.setTimeout(updateScrollCue, 180)
+    return () => window.clearTimeout(t)
+  }, [rows.length, updateScrollCue])
+
+  useEffect(() => {
+    updateScrollCue()
+    window.addEventListener('resize', updateScrollCue)
+    return () => window.removeEventListener('resize', updateScrollCue)
+  }, [updateScrollCue, targetLen])
 
   const solvedRow = useMemo(() => rows.find((r) => r.isSolved), [rows])
   const isSolved = Boolean(solvedRow)
@@ -237,14 +279,25 @@ export function PlayBoard({
   }, [allowedTokens, handleBackspace, handleClear, handleSubmit, handleToken, locked, puzzle.mode, targetLen])
 
   const showRevealCard = isSolved || Boolean(revealedAnswer && disabled)
+  const unitParts = puzzle.unit?.split(' / ') ?? []
 
   return (
     <div className="playboard">
       <div className="puzzle-meta-bar">
         <div className="puzzle-meta-tags">
-          {puzzle.unit && <span className="meta-pill meta-unit">{puzzle.unit}</span>}
-          {puzzle.title && <span className="meta-pill meta-title">{puzzle.title}</span>}
-          <span className="meta-pill meta-len">{targetLen}칸 수식</span>
+          {puzzle.mode === 'classic' ? (
+            <>
+              <span className="meta-pill meta-unit">클래식</span>
+              <span className="meta-pill meta-title">사칙연산과 거듭제곱</span>
+            </>
+          ) : (
+            <>
+              {unitParts[0] && <span className="meta-pill meta-unit">{unitParts[0]}</span>}
+              {unitParts[1] && <span className="meta-pill meta-sub-unit">{unitParts[1]}</span>}
+              {puzzle.title && <span className="meta-pill meta-title">{puzzle.title}</span>}
+            </>
+          )}
+          <span className="meta-pill meta-len">{targetLen}칸</span>
           {remainingSec !== null && (
             <span className={`meta-pill meta-timer ${remainingSec <= 20 ? 'urgent' : ''}`}>
               <Timer size={13} /> {formatClock(remainingSec)}
@@ -283,8 +336,27 @@ export function PlayBoard({
         </div>
       )}
 
+      {targetLen >= 11 && !showRevealCard && (
+        <div className="grid-position-bar" aria-live="polite">
+          <span>
+            입력 칸 <strong>{Math.min(cursor + 1, targetLen)}</strong> / {targetLen}
+          </span>
+          {(scrollCue.left || scrollCue.right) && (
+            <span className="grid-scroll-cue">
+              {scrollCue.left ? '← 왼쪽에 칸 더 있음' : ''}
+              {scrollCue.left && scrollCue.right ? '  ' : ''}
+              {scrollCue.right ? '오른쪽에 칸 더 있음 →' : ''}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Unified horizontal scroll container so 11~13 token boards stay aligned & readable on 375px phones */}
-      <div className="signal-grid-scroll">
+      <div
+        ref={gridScrollRef}
+        className="signal-grid-scroll"
+        onScroll={updateScrollCue}
+      >
         <div
           className={`signal-grid ${targetLen >= 11 ? 'signal-grid-wide' : ''}`}
           style={{ ['--cols' as string]: targetLen }}
@@ -337,8 +409,10 @@ export function PlayBoard({
               <strong>{isSolved ? '정답입니다!' : '라운드가 종료되었습니다'}</strong>
               <span>
                 {isSolved
-                  ? `${rows.length}번 만에 ${targetLen}칸의 빛을 모두 맞췄어요`
-                  : '공개된 정답 수식과 교과 해설을 확인해 보세요'}
+                  ? `${rows.length}번 만에 수식을 맞혔어요.`
+                  : revealedAnswer?.explanation
+                    ? '공개된 정답 수식과 교과 해설을 확인해 보세요.'
+                    : '공개된 정답을 확인하세요.'}
               </span>
             </div>
           </div>

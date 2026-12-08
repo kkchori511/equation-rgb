@@ -27,7 +27,7 @@ export function TokenKeypad({
       {groups.map((group) => (
         <div key={group.label} className="keypad-group">
           <div className="keypad-group-label">{group.label}</div>
-          <div className="keypad-row">
+          <div className={`keypad-row ${group.tokens.length === 7 ? 'keypad-row-7' : ''}`}>
             {group.tokens.map((tok) => {
               const sig = keySignals[tok]
               const cls = sig ? `key-${sig}` : ''
@@ -49,15 +49,28 @@ export function TokenKeypad({
       ))}
 
       <div className="keypad-actions">
-        <button type="button" className="key-action-btn key-clear" disabled={disabled} onClick={onClear}>
+        <button
+          type="button"
+          className="key-action-btn key-clear"
+          aria-label="전체 지우기"
+          disabled={disabled}
+          onClick={onClear}
+        >
           <RotateCcw size={16} /> 비우기
         </button>
-        <button type="button" className="key-action-btn key-back" disabled={disabled} onClick={onBackspace}>
+        <button
+          type="button"
+          className="key-action-btn key-back"
+          aria-label="한 칸 지우기"
+          disabled={disabled}
+          onClick={onBackspace}
+        >
           <Delete size={18} /> 지우기
         </button>
         <button
           type="button"
           className="key-action-btn key-submit"
+          aria-label="수식 제출"
           disabled={disabled || !canSubmit}
           onClick={onSubmit}
         >

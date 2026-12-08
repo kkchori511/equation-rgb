@@ -98,7 +98,7 @@ export function BroadcasterView({
           <div className="bc-player-stats">
             {medal && <span className="bc-medal">{medal}</span>}
             {p.solvedAt ? (
-              <span className="bc-solved-pill">정답 ({p.rows.length}회) +{p.roundScore}</span>
+              <span className="bc-solved-pill">{p.rows.length}회 만에 정답 (+{p.roundScore}점)</span>
             ) : (
               <span className="bc-try-pill">{p.rows.length}회 시도</span>
             )}
@@ -152,7 +152,7 @@ export function BroadcasterView({
       const champName = assigned ? `${champSlot.name} (${assigned.name})` : (champSlot?.name ?? '우승자')
       return {
         key: `champ-${room.roomCode}-${room.bracket.championId}`,
-        badge: 'TOURNAMENT CHAMPION',
+        badge: '토너먼트 우승',
         title: `${champName} 최종 우승!`,
         subtitle: '모든 토너먼트 경기를 제패하며 우승을 차지했습니다!',
         isGrandChampion: true,
@@ -169,7 +169,7 @@ export function BroadcasterView({
           const winName = assigned ? `${slot.name} (${assigned.name})` : (slot?.name ?? '승자')
           return {
             key: `tmatch-${room.roundId}-${latest.id}-${latest.winnerId}`,
-            badge: 'MATCH WINNER',
+            badge: '경기 승리',
             title: `${winName} 승리!`,
             subtitle: '다음 라운드에 진출합니다!',
             isGrandChampion: false,
@@ -182,7 +182,7 @@ export function BroadcasterView({
         if (top && top.totalScore > 0) {
           return {
             key: `final-${room.roundId}-${top.playerId}`,
-            badge: 'FINAL CHAMPION',
+            badge: '최종 우승',
             title: `${top.team ? `[${top.team}] ` : ''}${top.name} 최종 우승!`,
             subtitle: `총 ${top.totalScore.toLocaleString()}점으로 1위를 차지했습니다!`,
             isGrandChampion: true,
@@ -194,7 +194,7 @@ export function BroadcasterView({
       if (firstSolver) {
         return {
           key: `round-${room.roundId}-${firstSolver.playerId}`,
-          badge: `ROUND ${room.round} WINNER`,
+          badge: `${room.round}라운드 1위`,
           title: `${firstSolver.team ? `[${firstSolver.team}] ` : ''}${firstSolver.name} 승리!`,
           subtitle: `${firstSolver.rows.length}회 만에 1등 정답 (+${firstSolver.roundScore.toLocaleString()}점)`,
           isGrandChampion: false,
@@ -213,6 +213,8 @@ export function BroadcasterView({
           title={victoryInfo.title}
           subtitle={victoryInfo.subtitle}
           isGrandChampion={victoryInfo.isGrandChampion}
+          nonBlocking
+          autoCloseMs={5500}
           onDismiss={() => setDismissedVictoryKey(victoryInfo.key)}
         />
       )}
@@ -229,21 +231,21 @@ export function BroadcasterView({
         <div className="bc-meta-center">
           <span className="bc-round-chip">
             {room.format === 'classroom'
-              ? `라운드 ${room.round} / ${room.settings.totalRounds}`
+              ? `${room.round} / ${room.settings.totalRounds}라운드`
               : room.format === 'tournament'
-                ? '토너먼트 대항전'
+                ? '반 대항 토너먼트'
                 : room.format === 'duel1v1'
                   ? '1:1 출제 대결'
-                  : '조별전'}
+                  : '소그룹 대결'}
           </span>
           {room.publicPuzzle?.unit && (
             <span className="bc-unit-chip">
-              {room.publicPuzzle.unit} · {room.publicPuzzle.tokenLength}칸
+              {room.publicPuzzle.unit} ({room.publicPuzzle.tokenLength}칸)
             </span>
           )}
           {room.format !== 'tournament' && (
             <span className="bc-solved-counter">
-              정답 {solvedCount} / {playerList.length}명
+              {playerList.length}명 중 {solvedCount}명 정답
             </span>
           )}
           <span
@@ -297,11 +299,14 @@ export function BroadcasterView({
           <div className="bc-reveal-label">
             <Award size={20} /> 정답 수식 공개
           </div>
-          <div className="bc-reveal-tiles">
-            {room.revealedAnswer.tokens.map((tok, i) => (
-              <SignalTile key={i} index={i} token={tok} signal="green" />
-            ))}
+          <div className="bc-reveal-scroll">
+            <div className="bc-reveal-tiles">
+              {room.revealedAnswer.tokens.map((tok, i) => (
+                <SignalTile key={i} index={i} token={tok} signal="green" />
+              ))}
+            </div>
           </div>
+          <div className="bc-reveal-text">{room.revealedAnswer.tokens.join(' ')}</div>
           {room.revealedAnswer.explanation && (
             <p className="bc-reveal-explain">{room.revealedAnswer.explanation}</p>
           )}
@@ -350,7 +355,7 @@ export function BroadcasterView({
             {classStandings.length > 0 && (
               <div className="bc-rank-card">
                 <h3>
-                  <Trophy size={18} /> 반별 대항전 순위
+                  <Trophy size={18} /> 반별 누적 순위
                 </h3>
                 <ol className="bc-rank-list">
                   {classStandings.map((st, idx) => (
@@ -359,10 +364,10 @@ export function BroadcasterView({
                       <div className="rank-info">
                         <strong>{st.team}</strong>
                         <span>
-                          {st.memberCount}명 · 평균 {st.avgScore.toLocaleString()}점
+                          {st.memberCount}명, 평균 {st.avgScore.toLocaleString()}점
                         </span>
                       </div>
-                      <strong className="rank-pts">{st.totalScore.toLocaleString()}</strong>
+                      <strong className="rank-pts">{st.totalScore.toLocaleString()}점</strong>
                     </li>
                   ))}
                 </ol>
@@ -371,7 +376,7 @@ export function BroadcasterView({
 
             <div className="bc-rank-card">
               <h3>
-                <Award size={18} /> 개인 실시간 순위
+                <Award size={18} /> 개인 순위
               </h3>
               <ol className="bc-rank-list">
                 {playerList.slice(0, 12).map((p, idx) => (

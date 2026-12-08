@@ -223,17 +223,36 @@ export function App() {
             <section className="home-hero">
               <div>
                 <span className="hero-eyebrow">
-                  <Sparkles size={14} /> 고등학교 교육과정 수학 포함
+                  <Sparkles size={14} /> 고등수학 7과목 지원
                 </span>
                 <h1 className="hero-title">
                   수식 <span className="hero-title-accent">신호등</span>
                 </h1>
                 <p className="hero-desc">
-                  초록·노랑·빨강 빛으로 숨은 수식을 추리하세요!
+                  신호등 색을 단서로 숨은 수식을 맞혀 보세요.
                   <br />
-                  클래식 9칸 모드부터 고등학교 수학 7개 과목, 반별 대항전 토너먼트와 전자칠판
-                  실시간 중계까지 한 곳에서 즐길 수 있습니다.
+                  클래식 9칸과 고등수학 7과목을 풀 수 있고, 반 대항전은 전자칠판으로 실시간
+                  중계할 수 있습니다.
                 </p>
+
+                <div className="hero-quick-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => openMulti('join')}
+                  >
+                    <LogIn size={16} /> 방 코드로 입장
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() =>
+                      startSolo(homeSingleMode, homeSingleMode === 'highschool' ? 'all' : 'all')
+                    }
+                  >
+                    <Play size={16} /> 바로 혼자 풀기
+                  </button>
+                </div>
 
                 <div className="hero-sample-row" aria-label="예시 수식 신호">
                   {[
@@ -242,10 +261,6 @@ export function App() {
                     { t: '−', s: 'yellow' as const },
                     { t: '1', s: 'green' as const },
                     { t: ')', s: 'green' as const },
-                    { t: '^', s: 'green' as const },
-                    { t: '2', s: 'green' as const },
-                    { t: '+', s: 'green' as const },
-                    { t: 'y', s: 'yellow' as const },
                     { t: '^', s: 'green' as const },
                     { t: '2', s: 'green' as const },
                     { t: '=', s: 'green' as const },
@@ -322,9 +337,9 @@ export function App() {
                 ) : (
                   <>
                     <p className="panel-desc">
-                      2022 개정 교육과정 7과목({TOTAL_HS_TEMPLATES}유형 ·{' '}
-                      {TOTAL_HS_VARIANTS.toLocaleString()}문제)의 교과 수식을 전용 기호 키패드로
-                      추리하고, 정답 후 단원 해설을 확인합니다.
+                      2022 개정 교육과정 고등수학 7과목({TOTAL_HS_TEMPLATES}유형,{' '}
+                      {TOTAL_HS_VARIANTS.toLocaleString()}문제)을 전용 기호 키패드로 풀고, 맞히면
+                      단원 해설을 확인할 수 있습니다.
                     </p>
                     <div className="home-btn-row">
                       <button
@@ -332,15 +347,16 @@ export function App() {
                         className="btn-primary"
                         onClick={() => startSolo('highschool', 'all')}
                       >
-                        <Shuffle size={16} /> 전체 과목 랜덤 시작
+                        <Shuffle size={16} /> 무작위로 풀기
                       </button>
                       <button
                         type="button"
                         className="btn-ghost"
                         onClick={() => {
-                          document
-                            .getElementById('hs-subject-panel')
-                            ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                          const panel = document.getElementById('hs-subject-panel')
+                          panel?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                          const heading = document.getElementById('hs-subject-heading')
+                          heading?.focus({ preventScroll: true })
                         }}
                       >
                         <BookOpen size={16} /> 아래에서 과목 선택
@@ -354,14 +370,14 @@ export function App() {
               <div className="home-panel">
                 <div className="home-panel-head">
                   <h2>
-                    <Users size={20} color="#0758ff" /> 멀티플레이 · 반별 대항전
+                    <Users size={20} color="#0758ff" /> 멀티플레이
                   </h2>
                   <span className="panel-badge blue">중계 화면 지원</span>
                 </div>
                 <div className="multi-mode-pills">
-                  <span>한 명이 출제 · 전체 동시 풀이</span>
-                  <span>반별 대항전 토너먼트</span>
-                  <span>친구·조별 방 (2~4명)</span>
+                  <span>1 vs N</span>
+                  <span>반 대항 토너먼트</span>
+                  <span>소그룹 대결 (2~4명)</span>
                   <span>1:1 출제 대결</span>
                 </div>
 
@@ -380,16 +396,20 @@ export function App() {
             {homeSingleMode === 'highschool' && (
               <section id="hs-subject-panel" className="home-panel">
                 <div className="home-panel-head">
-                  <h2>
-                    <BookOpen size={20} color="#b58027" /> 고등수학 과목 선택 (2022 개정 교육과정)
-                  </h2>
+                  <div className="home-panel-title-group">
+                    <h2 id="hs-subject-heading" tabIndex={-1}>
+                      <BookOpen size={20} color="#b58027" /> 고등수학 과목 선택
+                    </h2>
+                    <span className="home-panel-sub">2022 개정 교육과정</span>
+                  </div>
                   <span className="panel-badge gold">
-                    7과목 · {TOTAL_HS_TEMPLATES}유형 · {TOTAL_HS_VARIANTS.toLocaleString()}문제
+                    7과목, {TOTAL_HS_TEMPLATES}유형, {TOTAL_HS_VARIANTS.toLocaleString()}문제
                   </span>
                 </div>
                 <p className="panel-desc">
-                  과목별 전용 기호 키패드(토큰 1칸)로 원의 방정식, 로그, 미분·적분, 확률·통계, 벡터와
-                  이차곡선까지 수업 단원에 맞춰 연습하고 정답 후 교과 해설을 확인합니다.
+                  과목별 전용 기호 키패드(토큰 1칸)로 원의 방정식, 로그, 미분과 적분, 확률과 통계,
+                  벡터와 이차곡선까지 수업 단원에 맞춰 연습하고 맞히면 교과 해설을 확인할 수
+                  있습니다.
                 </p>
 
                 <div className="subject-grid-8">
@@ -407,9 +427,8 @@ export function App() {
                         <div className="subject-all-icon" aria-hidden="true">
                           <Shuffle size={18} />
                         </div>
-                        <strong>고등학교 전체 랜덤</strong>
+                        <strong>고등수학 전체 과목</strong>
                       </div>
-                      <span className="subject-chip">전체 통합</span>
                     </div>
                     <span className="subject-len-strong">
                       9~13칸 (권장 11칸) / {TOTAL_HS_VARIANTS.toLocaleString()}문제
@@ -464,12 +483,14 @@ export function App() {
                     }}
                   >
                     <option value="classic">클래식 (9칸)</option>
-                    <option value="all">고등수학 · 전체 랜덤</option>
-                    {SUBJECTS.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        고등수학 · {s.name}
-                      </option>
-                    ))}
+                    <optgroup label="고등수학">
+                      <option value="all">전체 과목 (무작위)</option>
+                      {SUBJECTS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
                 )}
               </div>
@@ -572,26 +593,26 @@ export function App() {
             <h2 className="modal-title">수식 신호등 게임 방법</h2>
             <ul className="help-list">
               <li>
-                <strong>초록 불빛 (✓)</strong>: 해당 위치에 정확히 일치하는 숫자·기호입니다.
+                <strong>초록 불빛</strong>: 해당 위치에 정확히 일치하는 숫자나 기호입니다.
               </li>
               <li>
-                <strong>노랑 불빛 (⇄)</strong>: 정답 수식에 들어 있지만 다른 위치에 있습니다.
+                <strong>노랑 불빛</strong>: 정답 수식에 들어 있지만 다른 위치에 있습니다.
               </li>
               <li>
-                <strong>빨강 불빛 (×)</strong>: 정답 수식에 없거나, 정답에 포함된 개수보다 많이 입력했습니다.
+                <strong>빨강 불빛</strong>: 정답 수식에 없거나, 정답에 포함된 개수보다 많이 입력했습니다.
               </li>
               <li>
-                <strong>자유 제출</strong>: 제출하는 줄은 계산이 맞지 않아도 됩니다. 초반 1~2줄은 다양한
-                숫자·기호를 탐색하는 데 활용해 보세요.
+                <strong>자유 제출</strong>: 제출하는 줄은 계산이 맞지 않아도 됩니다. 초반 1~2줄은
+                다양한 숫자나 기호를 탐색하는 데 활용해 보세요.
               </li>
               <li>
                 <strong>고등수학 모드</strong>: <code>sin</code>, <code>log</code>, <code>lim</code>,{' '}
-                <code>∫</code> 같은 기호가 1칸(토큰)으로 처리되며, 문제 상단에 단원 조건과 칸수가
+                <code>∫</code> 같은 기호가 1칸(토큰)으로 처리되며, 문제 상단에 단원 조건과 칸 수가
                 안내됩니다.
               </li>
               <li>
-                <strong>반별 대항전 & 중계 화면</strong>: 방을 만들고 전자칠판에서 같은 방 코드로
-                ‘중계자’ 입장하면 학생들의 신호등 진행과 순위표가 실시간 중계됩니다.
+                <strong>반 대항전과 중계 화면</strong>: 방을 만들고 전자칠판에서 같은 방 코드로
+                중계 화면을 선택하면 학생들의 풀이 현황과 순위표가 실시간으로 중계됩니다.
               </li>
             </ul>
             <button type="button" className="btn-primary" onClick={() => setHelpOpen(false)}>

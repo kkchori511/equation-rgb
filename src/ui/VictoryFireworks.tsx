@@ -8,6 +8,10 @@ interface VictoryFireworksProps {
   title: string
   subtitle?: string
   isGrandChampion?: boolean
+  /** Floating non-blocking mode for classroom broadcaster so answers & controls stay clickable */
+  nonBlocking?: boolean
+  /** Optional auto-dismiss duration in ms */
+  autoCloseMs?: number
   onDismiss?: () => void
 }
 
@@ -67,10 +71,12 @@ function buildSparks(seedStr: string, count: number): Spark[] {
 
 export function VictoryFireworks({
   eventKey,
-  badge = 'VICTORY',
+  badge = '승리',
   title,
   subtitle,
   isGrandChampion = false,
+  nonBlocking = false,
+  autoCloseMs,
   onDismiss,
 }: VictoryFireworksProps) {
   const sparks = useMemo(
@@ -82,12 +88,18 @@ export function VictoryFireworks({
     playVictoryFanfare()
   }, [eventKey])
 
+  useEffect(() => {
+    if (!autoCloseMs || !onDismiss) return
+    const id = window.setTimeout(onDismiss, autoCloseMs)
+    return () => window.clearTimeout(id)
+  }, [autoCloseMs, eventKey, onDismiss])
+
   return (
     <div
-      className="fireworks-overlay"
+      className={`fireworks-overlay ${nonBlocking ? 'fireworks-nonblocking' : ''}`}
       role="status"
       aria-live="assertive"
-      onClick={onDismiss}
+      onClick={nonBlocking ? undefined : onDismiss}
     >
       <div className="fireworks-sky" aria-hidden="true">
         {sparks.map((s) => (
@@ -124,7 +136,7 @@ export function VictoryFireworks({
         {subtitle && <p className="victory-sub">{subtitle}</p>}
         {onDismiss && (
           <button type="button" className="btn-primary victory-ok-btn" onClick={onDismiss}>
-            확인
+            {nonBlocking ? '닫기' : '확인'}
           </button>
         )}
       </div>

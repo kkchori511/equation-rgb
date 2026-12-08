@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Users,
   Trophy,
@@ -42,29 +42,29 @@ const FORMAT_CARDS: {
 }[] = [
   {
     id: 'classroom',
-    title: '한 명이 출제 · 전체 동시 풀이',
-    subtitle: '방장이 키패드로 직접 출제하거나 과목 자동 출제! 빠른 정답 순 점수·팀별 순위 집계',
+    title: '1 vs N',
+    subtitle: '방장이 출제한 같은 수식을 모두가 동시에 풉니다. 직접 출제하거나 과목별 자동 출제를 고를 수 있습니다.',
     icon: GraduationCap,
     accent: '#009b40',
   },
   {
     id: 'tournament',
-    title: '반별 대항전 토너먼트',
-    subtitle: '팀 입력 시 대진표·부전승 자동 생성! 입장 학생을 슬롯에 배정해 1:1 실시간 중계',
+    title: '반 대항 토너먼트',
+    subtitle: '팀을 입력하면 대진표와 부전승이 자동 생성되고 1:1 경기를 실시간 중계합니다.',
     icon: Trophy,
     accent: '#d2992c',
   },
   {
     id: 'group',
-    title: '친구·조별 방 (2~4명)',
-    subtitle: '4자리 코드로 모여 같은 수식을 두고 실시간 추리 경쟁',
+    title: '소그룹 대결 (2~4명)',
+    subtitle: '4자리 코드로 모여 같은 수식을 두고 실시간 추리 대결을 펼칩니다.',
     icon: Users,
     accent: '#0758ff',
   },
   {
     id: 'duel1v1',
     title: '1:1 출제 대결',
-    subtitle: '클래식·고등수학 모두 지원! 서로 상대가 풀 수식을 직접 출제해 동시 대결',
+    subtitle: '같은 과목과 칸 수로 상대가 풀 수식을 직접 출제해 동시에 대결합니다.',
     icon: Swords,
     accent: '#e02438',
   },
@@ -102,6 +102,7 @@ export function MultiplayerHub({
   const [customMode, setCustomMode] = useState<GameMode>('highschool')
   const [customSubject, setCustomSubject] = useState<Exclude<SubjectId, 'all'>>('common-2')
   const [customTokens, setCustomTokens] = useState<string[]>([])
+  const [customCursor, setCustomCursor] = useState(0)
   const [customGiven, setCustomGiven] = useState('')
   const [customHint, setCustomHint] = useState('')
   const [customExplain, setCustomExplain] = useState('')
@@ -110,10 +111,57 @@ export function MultiplayerHub({
 
   // 1:1 duel crafting state (supports both Classic 9-cell and High School 9~13 tokens!)
   const [craftDraft, setCraftDraft] = useState<string[]>([])
+  const [craftCursor, setCraftCursor] = useState(0)
   const [craftError, setCraftError] = useState<string | null>(null)
   const [dismissedVictoryKey, setDismissedVictoryKey] = useState<string | null>(null)
 
+  const customPreviewRef = useRef<HTMLDivElement | null>(null)
+  const customTileRefs = useRef<(HTMLDivElement | null)[]>([])
+  const craftPreviewRef = useRef<HTMLDivElement | null>(null)
+  const craftTileRefs = useRef<(HTMLDivElement | null)[]>([])
+
   const [createError, setCreateError] = useState<string | null>(null)
+
+  // Keep active composer tile horizontally visible without jerking vertical scroll
+  useEffect(() => {
+    const scroller = customPreviewRef.current
+    const el = customTileRefs.current[customCursor]
+    if (!scroller || !el) return
+    const scRect = scroller.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const pad = 16
+    if (elRect.left < scRect.left + pad) {
+      scroller.scrollTo({
+        left: Math.max(0, scroller.scrollLeft - (scRect.left + pad - elRect.left)),
+        behavior: 'smooth',
+      })
+    } else if (elRect.right > scRect.right - pad) {
+      scroller.scrollTo({
+        left: scroller.scrollLeft + (elRect.right - (scRect.right - pad)),
+        behavior: 'smooth',
+      })
+    }
+  }, [customCursor, customTokens.length])
+
+  useEffect(() => {
+    const scroller = craftPreviewRef.current
+    const el = craftTileRefs.current[craftCursor]
+    if (!scroller || !el) return
+    const scRect = scroller.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const pad = 16
+    if (elRect.left < scRect.left + pad) {
+      scroller.scrollTo({
+        left: Math.max(0, scroller.scrollLeft - (scRect.left + pad - elRect.left)),
+        behavior: 'smooth',
+      })
+    } else if (elRect.right > scRect.right - pad) {
+      scroller.scrollTo({
+        left: scroller.scrollLeft + (elRect.right - (scRect.right - pad)),
+        behavior: 'smooth',
+      })
+    }
+  }, [craftCursor, craftDraft.length])
 
   const handleCreate = async () => {
     setCreateError(null)
@@ -213,7 +261,7 @@ export function MultiplayerHub({
         id: `teacher-classic-${Date.now()}`,
         mode: 'classic',
         subject: 'all',
-        unit: '교사 직접 출제 · 클래식',
+        unit: '교사 출제 / 클래식',
         title: '선생님 문제',
         tokens: customTokens,
         given: customGiven.trim() || undefined,
@@ -232,7 +280,7 @@ export function MultiplayerHub({
         id: `teacher-hs-${Date.now()}`,
         mode: 'highschool',
         subject: customSubject,
-        unit: `직접 출제 · ${subName}`,
+        unit: `교사 출제 / ${subName}`,
         title: '직접 출제 수식',
         tokens: customTokens,
         given: customGiven.trim() || undefined,
@@ -243,6 +291,7 @@ export function MultiplayerHub({
     }
 
     setCustomTokens([])
+    setCustomCursor(0)
     setCustomGiven('')
     setCustomHint('')
     setCustomExplain('')
@@ -273,7 +322,7 @@ export function MultiplayerHub({
 
         {tab === 'create' ? (
           <div className="hub-card">
-            <h2 className="hub-title">멀티플레이 방 만들기</h2>
+            <h2 className="hub-title">방 설정</h2>
             <div className="format-grid">
               {FORMAT_CARDS.map((fc) => {
                 const Icon = fc.icon
@@ -350,7 +399,7 @@ export function MultiplayerHub({
               </div>
 
               <div className="option-block option-box">
-                <span className="option-label">라운드 제한시간</span>
+                <span className="option-label">라운드 제한 시간</span>
                 <div className="pill-btn-group pill-cols-4">
                   {[
                     { sec: 90, label: '90초' },
@@ -381,7 +430,7 @@ export function MultiplayerHub({
                         className={`pill-choice ${totalRounds === r ? 'selected' : ''}`}
                         onClick={() => setTotalRounds(r)}
                       >
-                        {r}R
+                        {r}라운드
                       </button>
                     ))}
                   </div>
@@ -464,7 +513,10 @@ export function MultiplayerHub({
 
             {format === 'tournament' && (
               <label className="field-label">
-                <span>토너먼트 참가 팀 / 인원 (줄바꿈 또는 쉼표로 구분 · 부전승 자동 배치)</span>
+                <span>참가 팀 또는 학생 이름</span>
+                <span className="field-helper">
+                  줄바꿈이나 쉼표로 구분하세요. 홀수면 부전승이 자동 배정됩니다.
+                </span>
                 <textarea
                   className="text-input text-area"
                   rows={4}
@@ -483,52 +535,30 @@ export function MultiplayerHub({
               disabled={connecting}
               onClick={() => void handleCreate()}
             >
-              {connecting ? '방 여는 중…' : '방 생성하고 시작하기'} <ArrowRight size={18} />
+              {connecting ? '방 여는 중…' : '방 만들기'} <ArrowRight size={18} />
             </button>
           </div>
         ) : (
           <div className="hub-card hub-join-card">
             <h2 className="hub-title">방 코드로 입장하기</h2>
             <p className="hub-sub">
-              방장이 알려준 4자리 코드를 입력하세요. 큰 화면·프로젝터에서는{' '}
-              <strong>중계자</strong>를 선택하면 실시간 중계 화면으로 입장합니다.
+              방장이 알려준 4자리 코드를 입력하세요. 전자칠판에 띄우려면{' '}
+              <strong>중계 화면</strong>을 선택하세요.
             </p>
-
-            <div className="role-picker">
-              <button
-                type="button"
-                className={`role-btn ${joinRole === 'player' ? 'selected' : ''}`}
-                onClick={() => setJoinRole('player')}
-              >
-                <Users size={20} />
-                <div>
-                  <strong>참가자</strong>
-                  <span>직접 수식을 풀며 참여</span>
-                </div>
-              </button>
-              <button
-                type="button"
-                className={`role-btn ${joinRole === 'broadcaster' ? 'selected' : ''}`}
-                onClick={() => setJoinRole('broadcaster')}
-              >
-                <Tv size={20} />
-                <div>
-                  <strong>중계자</strong>
-                  <span>신호등 진행·순위·대진표 중계</span>
-                </div>
-              </button>
-            </div>
 
             <div className="hub-form-grid">
               <label className="field-label">
                 <span>4자리 방 코드</span>
                 <input
                   className="text-input code-input"
-                  maxLength={6}
-                  autoFocus
+                  maxLength={4}
+                  inputMode="text"
+                  autoCapitalize="characters"
                   value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                  placeholder="예: A7K3"
+                  onChange={(e) =>
+                    setJoinCode(e.target.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 4))
+                  }
+                  placeholder="A7K3"
                 />
               </label>
 
@@ -544,7 +574,7 @@ export function MultiplayerHub({
 
               {joinRole === 'player' && (
                 <label className="field-label">
-                  <span>반 / 팀명 (반별 대항전용)</span>
+                  <span>반 / 팀명 (반 대항전용)</span>
                   <input
                     className="text-input"
                     value={joinTeam}
@@ -555,6 +585,34 @@ export function MultiplayerHub({
               )}
             </div>
 
+            <div className="option-block">
+              <span className="option-label">입장 방식</span>
+              <div className="role-picker">
+                <button
+                  type="button"
+                  className={`role-btn ${joinRole === 'player' ? 'selected' : ''}`}
+                  onClick={() => setJoinRole('player')}
+                >
+                  <Users size={20} />
+                  <div>
+                    <strong>참가자</strong>
+                    <span>직접 수식을 풀며 참여</span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className={`role-btn ${joinRole === 'broadcaster' ? 'selected' : ''}`}
+                  onClick={() => setJoinRole('broadcaster')}
+                >
+                  <Tv size={20} />
+                  <div>
+                    <strong>중계 화면</strong>
+                    <span>풀이 현황과 순위, 대진표 보기</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
             {joinStatus === 'joining' && (
               <div className="wait-pulse">방 호스트와 연결을 확인하고 있습니다…</div>
             )}
@@ -563,7 +621,7 @@ export function MultiplayerHub({
             <button
               type="button"
               className="btn-primary btn-lg"
-              disabled={connecting || !joinCode.trim()}
+              disabled={connecting || joinCode.trim().length !== 4}
               onClick={() => void handleJoin()}
             >
               {connecting ? '입장 확인 중…' : '입장하기'} <ArrowRight size={18} />
@@ -649,7 +707,7 @@ export function MultiplayerHub({
                     setComposeError(null)
                   }}
                 >
-                  자동 랜덤 출제
+                  자동 출제
                 </button>
                 <button
                   type="button"
@@ -672,167 +730,212 @@ export function MultiplayerHub({
                     {room.settings.mode === 'classic'
                       ? '클래식 9칸'
                       : room.settings.subject === 'all'
-                        ? '고등수학 전체 랜덤'
+                        ? '고등수학 전체 과목'
                         : subjects.find((s) => s.id === room.settings.subject)?.name}
-                  </strong>{' '}
-                  · 제한시간 {room.settings.timeLimitSec}초
+                  </strong>, 제한 시간 {room.settings.timeLimitSec}초
                 </span>
                 <button type="button" className="btn-primary" onClick={handleTeacherLaunchRound}>
-                  자동 문제 출제 및 라운드 시작
+                  자동 출제로 라운드 시작
                 </button>
               </div>
             ) : (
-              <div className="composer-custom-body">
-                <div className="forfeit-warning-box" role="note">
-                  <strong>⚠️ 출제 규칙 안내:</strong> 수학적으로 성립하지 않는 식을 출제할 경우
-                  <strong> 무조건 몰수패</strong> 처리됩니다.
-                </div>
+              (() => {
+                const customMaxLen = customMode === 'classic' ? CLASSIC_LENGTH : 13
+                const customPreviewLen =
+                  customMode === 'classic'
+                    ? CLASSIC_LENGTH
+                    : Math.max(9, Math.min(13, Math.max(customTokens.length + 1, customCursor + 1)))
+                return (
+                  <div className="composer-custom-body">
+                    <div className="forfeit-warning-box" role="note">
+                      <strong>⚠️ 출제 규칙 안내:</strong>{' '}
+                      {customMode === 'classic'
+                        ? '양변의 값이 같은 9칸 등식을 입력하세요. '
+                        : '선택한 과목 기호로 9~13칸 수식을 입력하세요. '}
+                      수학적으로 성립하지 않는 식을 출제하면 <strong>당신은 무조건 몰수패</strong>를
+                      당하게 됩니다.
+                    </div>
 
-                <div className="composer-mode-row">
-                  <select
-                    className="text-input subject-quick-select"
-                    value={customMode}
-                    onChange={(e) => {
-                      setCustomMode(e.target.value as GameMode)
-                      setCustomTokens([])
-                      setComposeError(null)
-                    }}
-                  >
-                    <option value="classic">클래식 (9칸 등식 검증)</option>
-                    <option value="highschool">고등수학 (9~13칸)</option>
-                  </select>
+                    <div className="composer-mode-row">
+                      <select
+                        className="text-input subject-quick-select"
+                        value={customMode}
+                        onChange={(e) => {
+                          setCustomMode(e.target.value as GameMode)
+                          setCustomTokens([])
+                          setCustomCursor(0)
+                          setComposeError(null)
+                        }}
+                      >
+                        <option value="classic">클래식 (9칸 등식 검증)</option>
+                        <option value="highschool">고등수학 (9~13칸 필수)</option>
+                      </select>
 
-                  {customMode === 'highschool' && (
-                    <select
-                      className="text-input subject-quick-select"
-                      value={customSubject}
-                      onChange={(e) => {
-                        setCustomSubject(e.target.value as Exclude<SubjectId, 'all'>)
-                        setCustomTokens([])
-                        setComposeError(null)
-                      }}
-                    >
-                      {subjects.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
-                  <span className="meta-pill meta-len">
-                    현재 {customTokens.length}칸 (
-                    {customMode === 'classic' ? '9칸 고정' : '9~13칸 권장'})
-                  </span>
-
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => {
-                      const sample = generatePuzzle(customMode, customSubject)
-                      setCustomTokens(sample.tokens)
-                      setCustomGiven(sample.given ?? '')
-                      setCustomHint(sample.hint ?? '')
-                      setCustomExplain(sample.explanation ?? '')
-                      setComposeError(null)
-                    }}
-                  >
-                    <Wand2 size={14} /> 예시 자동 채우기
-                  </button>
-                </div>
-
-                {/* Live assembled token preview */}
-                <div className="composer-preview-scroll">
-                  <div
-                    className="composer-preview-row"
-                    style={{
-                      ['--cols' as string]: Math.max(
-                        customMode === 'classic' ? 9 : 11,
-                        customTokens.length + 1,
-                      ),
-                    }}
-                  >
-                    {Array.from(
-                      { length: customMode === 'classic' ? 9 : Math.max(9, Math.min(13, customTokens.length + 1)) },
-                      (_, i) => (
-                        <SignalTile
-                          key={i}
-                          index={i}
-                          token={customTokens[i] ?? ''}
-                          active={i === customTokens.length}
-                        />
-                      ),
-                    )}
-                  </div>
-                </div>
-
-                {/* Exact subject keypad for zero-typo token assembly */}
-                <div className="composer-keypad">
-                  {customKeyGroups.map((grp) => (
-                    <div key={grp.label} className="keypad-row">
-                      {grp.tokens.map((tok) => (
-                        <button
-                          key={tok}
-                          type="button"
-                          className={`key-btn ${tok.length >= 3 ? 'key-wide' : ''}`}
-                          onClick={() => {
-                            const max = customMode === 'classic' ? 9 : 13
-                            if (customTokens.length < max) {
-                              setCustomTokens([...customTokens, tok])
-                              setComposeError(null)
-                            }
+                      {customMode === 'highschool' && (
+                        <select
+                          className="text-input subject-quick-select"
+                          value={customSubject}
+                          onChange={(e) => {
+                            setCustomSubject(e.target.value as Exclude<SubjectId, 'all'>)
+                            setCustomTokens([])
+                            setCustomCursor(0)
+                            setComposeError(null)
                           }}
                         >
-                          {tok}
-                        </button>
-                      ))}
+                          {subjects.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      <span className="meta-pill meta-len">
+                        현재 {customTokens.length}칸 (
+                        {customMode === 'classic' ? '9칸 고정' : '9~13칸 필수'})
+                      </span>
+
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm"
+                        onClick={() => {
+                          const sample = generatePuzzle(customMode, customSubject)
+                          setCustomTokens(sample.tokens)
+                          setCustomCursor(Math.min(sample.tokens.length, customMaxLen - 1))
+                          setCustomGiven(sample.given ?? '')
+                          setCustomHint(sample.hint ?? '')
+                          setCustomExplain(sample.explanation ?? '')
+                          setComposeError(null)
+                        }}
+                      >
+                        <Wand2 size={14} /> 예시 자동 채우기
+                      </button>
                     </div>
-                  ))}
-                  <div className="composer-keypad-actions">
-                    <button
-                      type="button"
-                      className="btn-ghost btn-sm"
-                      onClick={() => setCustomTokens([])}
-                    >
-                      <RotateCcw size={14} /> 비우기
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost btn-sm"
-                      onClick={() => setCustomTokens((t) => t.slice(0, -1))}
-                    >
-                      <Delete size={14} /> 지우기
+
+                    {/* Live assembled token preview — cols always match rendered tiles, tap any tile to edit */}
+                    <div ref={customPreviewRef} className="composer-preview-scroll">
+                      <div
+                        className="composer-preview-row"
+                        style={{ ['--cols' as string]: customPreviewLen }}
+                      >
+                        {Array.from({ length: customPreviewLen }, (_, i) => (
+                          <div
+                            key={i}
+                            ref={(el) => {
+                              customTileRefs.current[i] = el
+                            }}
+                          >
+                            <SignalTile
+                              index={i}
+                              token={customTokens[i] ?? ''}
+                              active={i === customCursor}
+                              onClick={() => setCustomCursor(Math.min(i, customTokens.length))}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Exact subject keypad for zero-typo token assembly */}
+                    <div className="composer-keypad">
+                      {customKeyGroups.map((grp) => (
+                        <div key={grp.label} className="keypad-group">
+                          <div className="keypad-group-label">{grp.label}</div>
+                          <div className={`keypad-row ${grp.tokens.length === 7 ? 'keypad-row-7' : ''}`}>
+                            {grp.tokens.map((tok) => (
+                              <button
+                                key={tok}
+                                type="button"
+                                className={`key-btn ${tok.length >= 3 ? 'key-wide' : ''}`}
+                                onClick={() => {
+                                  if (customCursor < customTokens.length) {
+                                    const next = [...customTokens]
+                                    next[customCursor] = tok
+                                    setCustomTokens(next)
+                                    setCustomCursor(Math.min(customCursor + 1, customMaxLen - 1))
+                                    setComposeError(null)
+                                  } else if (customTokens.length < customMaxLen) {
+                                    const next = [...customTokens, tok]
+                                    setCustomTokens(next)
+                                    setCustomCursor(Math.min(next.length, customMaxLen - 1))
+                                    setComposeError(null)
+                                  }
+                                }}
+                              >
+                                {tok}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                      <div className="composer-keypad-actions">
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={() => {
+                            setCustomTokens([])
+                            setCustomCursor(0)
+                          }}
+                        >
+                          <RotateCcw size={14} /> 비우기
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={() => {
+                            if (customTokens.length === 0) return
+                            const delIdx =
+                              customCursor < customTokens.length
+                                ? customCursor
+                                : customTokens.length - 1
+                            const next = customTokens.filter((_, idx) => idx !== delIdx)
+                            setCustomTokens(next)
+                            setCustomCursor(Math.max(0, Math.min(delIdx, next.length)))
+                          }}
+                        >
+                          <Delete size={14} /> 지우기
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="composer-meta-inputs">
+                      <label className="field-label">
+                        <span>학생용 조건 (선택)</span>
+                        <input
+                          className="text-input"
+                          value={customGiven}
+                          onChange={(e) => setCustomGiven(e.target.value)}
+                          placeholder="예: 중심이 (1,0)인 원의 방정식"
+                        />
+                      </label>
+                      <label className="field-label">
+                        <span>단원 힌트 (선택)</span>
+                        <input
+                          className="text-input"
+                          value={customHint}
+                          onChange={(e) => setCustomHint(e.target.value)}
+                          placeholder="예: 원의 표준형 공식을 떠올려 보세요"
+                        />
+                      </label>
+                      <label className="field-label">
+                        <span>정답 후 해설 (선택)</span>
+                        <input
+                          className="text-input"
+                          value={customExplain}
+                          onChange={(e) => setCustomExplain(e.target.value)}
+                          placeholder="예: 반지름이 3이므로 우변은 9입니다"
+                        />
+                      </label>
+                    </div>
+
+                    {composeError && <div className="error-banner">{composeError}</div>}
+
+                    <button type="button" className="btn-primary" onClick={handleTeacherLaunchRound}>
+                      직접 출제하고 라운드 시작 ({customTokens.length}칸)
                     </button>
                   </div>
-                </div>
-
-                <div className="composer-meta-inputs">
-                  <input
-                    className="text-input"
-                    value={customGiven}
-                    onChange={(e) => setCustomGiven(e.target.value)}
-                    placeholder="학생용 조건 (선택): 예) 중심이 (1,0)인 원의 방정식"
-                  />
-                  <input
-                    className="text-input"
-                    value={customHint}
-                    onChange={(e) => setCustomHint(e.target.value)}
-                    placeholder="단원 힌트 (선택)"
-                  />
-                  <input
-                    className="text-input"
-                    value={customExplain}
-                    onChange={(e) => setCustomExplain(e.target.value)}
-                    placeholder="정답 후 해설 (선택)"
-                  />
-                </div>
-
-                {composeError && <div className="error-banner">{composeError}</div>}
-
-                <button type="button" className="btn-primary" onClick={handleTeacherLaunchRound}>
-                  직접 출제하고 라운드 시작 ({customTokens.length}칸)
-                </button>
-              </div>
+                )
+              })()
             )}
           </div>
         )}
@@ -874,57 +977,80 @@ export function MultiplayerHub({
             상대에게 출제할 수식 만들기 (
             {duelCraftMode === 'classic'
               ? `클래식 ${duelFixedLen}칸`
-              : `${subjects.find((s) => s.id === duelCraftSubject)?.name ?? '고등수학'} ${duelFixedLen}칸 고정`}
+              : `${subjects.find((s) => s.id === duelCraftSubject)?.name ?? '고등수학'} ${duelFixedLen}칸`}
             )
           </h2>
           <p>
-            공평한 대결을 위해 두 참가자 모두{' '}
+            두 참가자 모두{' '}
             <strong>
               {duelCraftMode === 'classic'
                 ? '클래식'
                 : subjects.find((s) => s.id === duelCraftSubject)?.name}{' '}
-              · 정확히 {duelFixedLen}칸
+              수식을 정확히 {duelFixedLen}칸
             </strong>
-            으로 출제합니다.
+            으로 만들어 출제합니다. 칸을 눌러 바로 수정할 수 있습니다.
           </p>
 
           <div className="forfeit-warning-box" role="note">
-            <strong>⚠️ 출제 주의:</strong> 수학적으로 성립하지 않는 식을 출제하면{' '}
+            <strong>⚠️ 출제 주의:</strong>{' '}
+            {duelCraftMode === 'classic'
+              ? '양변의 값이 같은 9칸 등식을 입력하세요. '
+              : '과목 기호로 성립하는 수식을 입력하세요. '}
+            수학적으로 성립하지 않는 식을 출제하면{' '}
             <strong>당신은 무조건 몰수패</strong>를 당하게 됩니다. 반드시 성립하는 식만 출제하세요!
           </div>
 
-          <div className="composer-preview-scroll">
+          <div ref={craftPreviewRef} className="composer-preview-scroll">
             <div
               className="composer-preview-row"
               style={{ ['--cols' as string]: duelFixedLen }}
             >
               {Array.from({ length: duelFixedLen }, (_, i) => (
-                <SignalTile
+                <div
                   key={i}
-                  index={i}
-                  token={craftDraft[i] ?? ''}
-                  active={i === craftDraft.length}
-                />
+                  ref={(el) => {
+                    craftTileRefs.current[i] = el
+                  }}
+                >
+                  <SignalTile
+                    index={i}
+                    token={craftDraft[i] ?? ''}
+                    active={i === craftCursor}
+                    onClick={() => setCraftCursor(Math.min(i, craftDraft.length))}
+                  />
+                </div>
               ))}
             </div>
           </div>
 
           <div className="composer-keypad">
             {duelCraftKeyGroups.map((g) => (
-              <div key={g.label} className="keypad-row">
-                {g.tokens.map((tok) => (
-                  <button
-                    key={tok}
-                    type="button"
-                    className={`key-btn ${tok.length >= 3 ? 'key-wide' : ''}`}
-                    onClick={() => {
-                      setCraftError(null)
-                      if (craftDraft.length < duelFixedLen) setCraftDraft([...craftDraft, tok])
-                    }}
-                  >
-                    {tok}
-                  </button>
-                ))}
+              <div key={g.label} className="keypad-group">
+                <div className="keypad-group-label">{g.label}</div>
+                <div className={`keypad-row ${g.tokens.length === 7 ? 'keypad-row-7' : ''}`}>
+                  {g.tokens.map((tok) => (
+                    <button
+                      key={tok}
+                      type="button"
+                      className={`key-btn ${tok.length >= 3 ? 'key-wide' : ''}`}
+                      onClick={() => {
+                        setCraftError(null)
+                        if (craftCursor < craftDraft.length) {
+                          const next = [...craftDraft]
+                          next[craftCursor] = tok
+                          setCraftDraft(next)
+                          setCraftCursor(Math.min(craftCursor + 1, duelFixedLen - 1))
+                        } else if (craftDraft.length < duelFixedLen) {
+                          const next = [...craftDraft, tok]
+                          setCraftDraft(next)
+                          setCraftCursor(Math.min(next.length, duelFixedLen - 1))
+                        }
+                      }}
+                    >
+                      {tok}
+                    </button>
+                  ))}
+                </div>
               </div>
             ))}
           </div>
@@ -938,6 +1064,7 @@ export function MultiplayerHub({
               onClick={() => {
                 const auto = generatePuzzle(duelCraftMode, duelCraftSubject, duelFixedLen)
                 setCraftDraft(auto.tokens)
+                setCraftCursor(Math.min(auto.tokens.length, duelFixedLen - 1))
                 setCraftError(null)
               }}
             >
@@ -946,7 +1073,14 @@ export function MultiplayerHub({
             <button
               type="button"
               className="btn-ghost"
-              onClick={() => setCraftDraft((d) => d.slice(0, -1))}
+              onClick={() => {
+                if (craftDraft.length === 0) return
+                const delIdx =
+                  craftCursor < craftDraft.length ? craftCursor : craftDraft.length - 1
+                const next = craftDraft.filter((_, idx) => idx !== delIdx)
+                setCraftDraft(next)
+                setCraftCursor(Math.max(0, Math.min(delIdx, next.length)))
+              }}
             >
               지우기
             </button>
@@ -982,7 +1116,12 @@ export function MultiplayerHub({
         </div>
       ) : room.phase === 'lobby' ? (
         <div className="waiting-room-card">
-          <h2>대기실 · 방 코드 {room.roomCode}</h2>
+          <div className="waiting-room-head">
+            <h2>대기실</h2>
+            <span className="room-code-pill">
+              방 코드 <strong>{room.roomCode}</strong>
+            </span>
+          </div>
           <p>
             참가자{' '}
             <strong>
@@ -992,7 +1131,7 @@ export function MultiplayerHub({
               }
               명
             </strong>{' '}
-            입장 중입니다.
+            입장 완료
           </p>
           <div className="waiting-chips">
             {Object.values(room.players)
@@ -1021,19 +1160,23 @@ export function MultiplayerHub({
                     type="button"
                     className="btn-primary btn-lg"
                     disabled={needMoreForDuel}
-                    onClick={() =>
-                      room.format === 'duel1v1'
-                        ? roomApi.startDuelCrafting()
-                        : roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))
-                    }
+                    onClick={() => {
+                      if (room.format === 'duel1v1') {
+                        setCraftDraft([])
+                        setCraftCursor(0)
+                        roomApi.startDuelCrafting()
+                      } else {
+                        roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))
+                      }
+                    }}
                   >
-                    게임 시작하기
+                    {room.format === 'duel1v1' ? '출제 시작' : '라운드 시작'}
                   </button>
                 </>
               )
             })()
           ) : (
-            <div className="wait-pulse">방장이 게임을 시작할 때까지 기다려 주세요…</div>
+            <div className="wait-pulse">방장이 시작할 때까지 기다려 주세요…</div>
           )}
         </div>
       ) : activePublicPuzzle ? (
@@ -1060,7 +1203,7 @@ export function MultiplayerHub({
                 const isMeChamp = champSlot?.assignedPlayerId === myId
                 winBanner = {
                   key: `p-champ-${room.roundId}-${room.bracket.championId}`,
-                  badge: 'TOURNAMENT CHAMPION',
+                  badge: '토너먼트 우승',
                   title: isMeChamp ? '최종 우승했습니다!' : `${champSlot?.name ?? '우승자'} 최종 우승!`,
                   subtitle: '토너먼트 최종 우승을 축하합니다!',
                   isGrand: true,
@@ -1069,7 +1212,7 @@ export function MultiplayerHub({
                 const isMe = top.playerId === myId
                 winBanner = {
                   key: `p-fin-${room.roundId}-${top.playerId}`,
-                  badge: 'FINAL CHAMPION',
+                  badge: '최종 우승',
                   title: isMe ? '최종 우승했습니다!' : `${top.name} 최종 우승!`,
                   subtitle: `최종 점수 ${top.totalScore.toLocaleString()}점`,
                   isGrand: true,
@@ -1078,7 +1221,7 @@ export function MultiplayerHub({
                 const isMe = roundFirst.playerId === myId
                 winBanner = {
                   key: `p-win-${room.roundId}-${roundFirst.playerId}`,
-                  badge: 'VICTORY',
+                  badge: '라운드 1위',
                   title: isMe ? '승리했습니다!' : `${roundFirst.name} 승리!`,
                   subtitle: `${roundFirst.rows.length}회 만에 1등 정답 (+${roundFirst.roundScore.toLocaleString()}점)`,
                   isGrand: false,
@@ -1087,7 +1230,7 @@ export function MultiplayerHub({
             } else if (me?.solveRank === 1) {
               winBanner = {
                 key: `p-first-${room.roundId}-${myId}`,
-                badge: '1ST PLACE VICTORY',
+                badge: '1위 승리',
                 title: '1등으로 승리했습니다!',
                 subtitle: `${me.rows.length}회 만에 정답 (+${me.roundScore.toLocaleString()}점)`,
                 isGrand: false,
@@ -1120,7 +1263,7 @@ export function MultiplayerHub({
                     >
                       <strong>{p.name}</strong>
                       <span>
-                        {p.solvedAt ? `정답(${p.rows.length}회)` : `${p.rows.length}회`} ·{' '}
+                        {p.solvedAt ? `정답(${p.rows.length}회)` : `${p.rows.length}회`},{' '}
                         {p.totalScore.toLocaleString()}점
                       </span>
                     </span>
@@ -1147,6 +1290,7 @@ export function MultiplayerHub({
                 ? () => {
                     if (room.format === 'duel1v1') {
                       setCraftDraft([])
+                      setCraftCursor(0)
                       roomApi.startDuelCrafting()
                     } else {
                       roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))

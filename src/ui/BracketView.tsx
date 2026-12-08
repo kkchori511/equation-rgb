@@ -45,7 +45,7 @@ export function BracketView({
     if (!slot) return slotId
     const assigned = slot.assignedPlayerId ? players[slot.assignedPlayerId] : null
     if (assigned) {
-      return `${slot.name} (${assigned.name}${assigned.connected ? '' : ' · 오프라인'})`
+      return `${slot.name} (${assigned.name}${assigned.connected ? '' : ', 오프라인'})`
     }
     return slot.team ? `${slot.team} ${slot.name}` : slot.name
   }
@@ -58,21 +58,21 @@ export function BracketView({
         <div className="champion-banner">
           <img src="./assets/trophy-glow.svg" alt="" className="champion-trophy-img" />
           <div>
-            <span className="champion-tag">TOURNAMENT CHAMPION</span>
+            <span className="champion-tag">토너먼트 최종 우승</span>
             <strong>{getSlotDisplay(bracket.championId)} 우승!</strong>
           </div>
         </div>
       )}
 
-      {/* Host tournament real-player slot assignment panel */}
+      {/* Host tournament real-player slot assignment panel — stays fixed outside horizontal bracket scroll */}
       {isHost && seedSlots.length > 0 && onAssignSlot && (
         <div className="slot-assign-panel">
           <div className="slot-assign-head">
-            <strong>대진표 참가자 배정</strong>
-            <span>
-              입장한 학생 {joinedRealPlayers.length}명 · 같은 반/이름으로 입장하면 자동 배정되며,
-              아래에서 직접 바꿀 수도 있습니다.
-            </span>
+            <div className="slot-assign-title-row">
+              <strong>대진표 참가자 배정</strong>
+              <span className="panel-badge blue">입장한 학생 {joinedRealPlayers.length}명</span>
+            </div>
+            <span>등록된 반이나 이름이 일치하면 자동으로 배정되며, 아래에서 직접 바꿀 수도 있습니다.</span>
           </div>
           <div className="slot-assign-grid">
             {seedSlots.map((slot) => (
@@ -97,7 +97,8 @@ export function BracketView({
         </div>
       )}
 
-      <div className="bracket-columns">
+      <div className="bracket-scroll">
+        <div className="bracket-columns">
         {rounds.map((matches, rIdx) => (
           <div key={rIdx} className="bracket-col">
             <div className="bracket-col-title">{roundLabel(rIdx, bracket.totalRounds)}</div>
@@ -115,7 +116,7 @@ export function BracketView({
                     <div className="bracket-match-head">
                       <span className="match-badge">
                         {m.status === 'active'
-                          ? 'LIVE 진행중'
+                          ? '경기 중'
                           : m.isBye
                             ? '부전승'
                             : m.status === 'done'
@@ -170,7 +171,7 @@ export function BracketView({
                       className={`bracket-slot ${m.winnerId && m.winnerId === m.playerBId ? 'winner' : ''}`}
                     >
                       <span>
-                        {m.isBye && !m.playerBId ? 'BYE (부전승)' : getSlotDisplay(m.playerBId)}
+                        {m.isBye && !m.playerBId ? '부전승' : getSlotDisplay(m.playerBId)}
                         {realB && realB !== m.playerBId ? ' ✓' : ''}
                       </span>
                       {m.winnerId === m.playerBId && <Crown size={14} />}
@@ -190,6 +191,7 @@ export function BracketView({
             </div>
           </div>
         ))}
+        </div>
       </div>
     </div>
   )

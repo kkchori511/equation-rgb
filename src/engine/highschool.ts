@@ -66,7 +66,7 @@ export const SUBJECTS: SubjectMeta[] = SPEC.subjects.map((s) => {
     color: st.color,
     softBg: st.softBg,
     badge: st.badge,
-    description: s.units.map((u) => u.name).join(' · '),
+    description: s.units.map((u) => u.name).join(', '),
     recommendedLength: `${minLen}~${maxLen}칸 (권장 ${s.recommendedTokenLength}칸)`,
     recommendedTokenLength: s.recommendedTokenLength,
     availableTokenLengths: s.availableTokenLengths,
@@ -102,8 +102,8 @@ export function getHighSchoolKeyGroups(subject: SubjectId): TokenKeyGroup[] {
 
   return [
     { label: '숫자', tokens: digits },
-    { label: '연산 · 괄호', tokens: ops },
-    { label: `${meta.name} 기호 · 변수`, tokens: extras },
+    { label: '연산 기호와 괄호', tokens: ops },
+    { label: `${meta.name} 전용 기호`, tokens: extras },
   ]
 }
 
@@ -180,7 +180,7 @@ export function generateHighSchoolPuzzle(
     id: `${template.id}-${Date.now()}-${Math.floor(rng() * 1e5)}`,
     mode: 'highschool',
     subject: template.subject,
-    unit: `${subName} · ${template.unit}`,
+    unit: `${subName} / ${template.unit}`,
     title: template.title,
     tokens,
     given: interpolateGiven(template.given, params),

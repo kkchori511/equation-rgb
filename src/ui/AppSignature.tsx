@@ -43,9 +43,9 @@ export function AppSignature() {
             </h2>
             <p className="sig-modal-sub">{APP_SUBTITLE}</p>
             <p className="sig-modal-desc">
-              클래식 9칸 수식 신호등과 2022 개정 고등학교 수학 7과목 추리 게임,
+              혼자 수식을 풀거나 친구와 대결할 수 있는 수업용 게임입니다.
               <br />
-              실시간 반별 대항전·토너먼트·중계 화면까지 한 번에 즐기는 수업용 웹앱입니다.
+              전자칠판에서 반 대항전과 토너먼트를 실시간으로 중계할 수 있습니다.
             </p>
             <div className="sig-modal-credit">Made by 김한량 디지털 공방</div>
           </div>

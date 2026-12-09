@@ -7,6 +7,7 @@ interface BracketViewProps {
   players: Record<string, PlayerProgress>
   isHost: boolean
   roomPhase?: RoomState['phase']
+  roundOutcome?: RoomState['roundOutcome']
   onAssignSlot?: (seedSlotId: string, realPlayerId: string | null) => void
   onStartMatch?: (matchId: string) => void
   onForceWinner?: (matchId: string, winnerSlotId: string) => void
@@ -27,6 +28,7 @@ export function BracketView({
   players,
   isHost,
   roomPhase,
+  roundOutcome,
   onAssignSlot,
   onStartMatch,
   onForceWinner,
@@ -82,6 +84,7 @@ export function BracketView({
                 <span className="slot-assign-label">{slot.name}</span>
                 <select
                   className="text-input slot-assign-select"
+                  disabled={roomPhase === 'playing'}
                   value={slot.assignedPlayerId ?? ''}
                   onChange={(e) => onAssignSlot(slot.playerId, e.target.value || null)}
                 >
@@ -119,7 +122,11 @@ export function BracketView({
                       <span className="match-badge">
                         {m.status === 'active'
                           ? roomPhase === 'round-result'
-                            ? '시간 만료, 판정 대기'
+                            ? roundOutcome === 'draw'
+                              ? '무승부, 재대결 필요'
+                              : roundOutcome === 'manual-end'
+                                ? '라운드 마감, 판정 대기'
+                                : '시간 만료, 판정 대기'
                             : '경기 중'
                           : m.isBye
                             ? '부전승'

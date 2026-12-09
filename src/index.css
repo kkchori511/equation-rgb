@@ -1630,52 +1630,77 @@ button:disabled {
 }
 
 .solved-card {
-  padding: 18px 20px;
-  border-radius: 18px;
+  padding: 14px 16px;
+  border-radius: 16px;
   background: linear-gradient(135deg, #ecfdf3 0%, #f0f9ff 100%);
   border: 2px solid #4ade80;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+.solved-card.draw-card {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border-color: #f59e0b;
+}
+
+.solved-tiles-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 9), minmax(0, 1fr));
+  gap: clamp(3px, 0.9vw, 6px);
+  width: 100%;
+}
+
+.solved-tiles-grid .sig-tile {
+  width: 100%;
+  height: clamp(32px, 8.5vw, 44px);
+}
+
+.solved-tiles-grid.signal-grid-dense .sig-tile {
+  height: clamp(30px, 7.6vw, 42px);
 }
 
 .solved-head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .solved-icon {
   color: var(--green-base);
+  flex-shrink: 0;
 }
 
 .solved-head strong {
   display: block;
-  font-size: 19px;
+  font-size: 17px;
+  line-height: 1.25;
 }
 
 .solved-head span {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 
 .solved-equation {
-  padding: 10px 14px;
-  border-radius: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
   background: #ffffff;
-  font-size: 20px;
+  font-size: clamp(15px, 4.2vw, 19px);
   font-weight: 800;
   text-align: center;
   color: var(--green-dark);
   border: 1.5px solid #bbf7d0;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .solved-explain {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  font-size: 14px;
-  line-height: 1.55;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.5;
   color: #1e3a2f;
 }
 
@@ -1683,8 +1708,22 @@ button:disabled {
   margin: 0;
 }
 
+.solved-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.solved-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .solved-next-btn {
-  align-self: flex-end;
+  margin-left: auto;
 }
 
 /* ---------- Adaptive Token Keypad ---------- */
@@ -2263,12 +2302,17 @@ button:disabled {
 .bc-reveal-banner {
   background: linear-gradient(135deg, #ecfdf3 0%, #f0f9ff 100%);
   border: 2px solid #22c55e;
-  border-radius: 20px;
-  padding: 18px 22px;
+  border-radius: 18px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+}
+
+.bc-reveal-banner.bc-reveal-draw {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border-color: #f59e0b;
 }
 
 .bc-reveal-label {
@@ -2281,22 +2325,22 @@ button:disabled {
 
 .bc-reveal-scroll {
   width: 100%;
-  overflow-x: auto;
-  padding: 4px 2px 6px;
-  -webkit-overflow-scrolling: touch;
+  max-width: 680px;
+  overflow: hidden;
+  padding: 2px 0;
 }
 
 .bc-reveal-tiles {
-  display: inline-flex;
-  gap: 6px;
-  min-width: max-content;
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 9), minmax(0, 1fr));
+  gap: clamp(3px, 0.8vw, 6px);
+  width: 100%;
   margin: 0 auto;
 }
 
 .bc-reveal-tiles .sig-tile {
-  flex: 0 0 44px;
-  width: 44px;
-  height: 44px;
+  width: 100%;
+  height: clamp(32px, 7.5vw, 44px);
 }
 
 .bc-reveal-text {
@@ -3356,8 +3400,7 @@ button:disabled {
   }
 
   .bc-reveal-tiles .sig-tile {
-    flex: 0 0 38px;
-    width: 38px;
-    height: 38px;
+    width: 100%;
+    height: clamp(28px, 7.5vw, 36px);
   }
 }

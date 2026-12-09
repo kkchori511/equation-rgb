@@ -30,6 +30,8 @@ export interface RevealedAnswer {
 export interface PublicGuessRow {
   /** Authoritative request ID linking a scored row back to the player's own submitted tokens */
   reqId?: string
+  /** Simultaneous turn number in which this row was submitted */
+  turn?: number
   /** Only populated when broadcasterRevealTokens is true OR after round ends */
   tokens?: string[]
   signals: SignalColor[]
@@ -42,6 +44,8 @@ export interface PlayerProgress {
   team: string
   role: RoomRole
   connected: boolean
+  /** True when the player explicitly clicked Leave Room */
+  left?: boolean
   /** True for virtual tournament seed slots created by host before assigning a real player */
   isSeedSlot?: boolean
   /** When a real joined player is assigned to this tournament seed slot */
@@ -50,6 +54,8 @@ export interface PlayerProgress {
   roundScore: number
   rows: PublicGuessRow[]
   solvedAt: number | null
+  /** Simultaneous turn number on which the player solved the puzzle */
+  solvedTurn?: number | null
   solveRank: number | null
   craftedReady?: boolean
 }
@@ -77,11 +83,14 @@ export interface TournamentBracket {
 export interface RoomSettings {
   mode: GameMode
   subject: SubjectId
+  /** Per-turn waiting time limit in seconds: 60 (1분), 120 (2분), 180 (3분), or 0 (무제한) */
   timeLimitSec: number
   totalRounds: number
   /** Fixed token count for fair 1:1 custom duel (9 for classic, subject-specific for highschool) */
   duelTokenLength?: number
 }
+
+export type RoundOutcome = 'win' | 'draw' | 'timeout' | 'manual-end'
 
 export interface RoomState {
   roomCode: string
@@ -92,21 +101,29 @@ export interface RoomState {
   phase: 'lobby' | 'crafting' | 'playing' | 'round-result' | 'finished'
   round: number
   roundId: string
-  /** Room state protocol version (2 = strict simultaneous turns with turnTargetIds & reqId) */
+  /** Room state protocol version (3 = immediate own signal + strict turn lock + per-turn timer + draw rematch) */
   protocolVersion?: number
   /** Current simultaneous turn number within the active round (starts at 1 while playing, 0 otherwise) */
   turn: number
-  /** Snapshot of unsolved connected participant IDs expected to submit in the current turn */
+  /** Snapshot of unsolved participant IDs expected to submit in the current turn */
   turnTargetIds: string[]
   /** Active unsolved player IDs who have already submitted for the current turn */
   turnSubmittedIds: string[]
+  /** Locked participant count for 1 vs N sequential scoring so late joiners never invert rank scores */
+  roundParticipantCount?: number
+  /** Count of consecutive timed-out turns with 0 submissions (prevents infinite AFK loops) */
+  consecutiveEmptyTurns?: number
+  /** Outcome metadata set when a round ends */
+  roundOutcome?: RoundOutcome | null
+  /** Winner ID (for 'win') or tied player IDs (for 'draw' needing rematch) */
+  roundWinnerIds?: string[]
   settings: RoomSettings
   /** Sanitized puzzle info (no secret answer tokens) */
   publicPuzzle: PublicPuzzle | null
   /** Populated ONLY on `round-result` / `finished` */
   revealedAnswer: RevealedAnswer | null
   roundStartedAt: number | null
-  /** Authoritative deadline timestamp (ms); host rejects guesses after endsAt */
+  /** Authoritative deadline timestamp (ms) for the CURRENT TURN; null when timeLimitSec === 0 (무제한) */
   endsAt: number | null
   /** Player IDs participating in this active round (for tournament: the 2 active contestants) */
   activeParticipantIds: string[]

@@ -64,17 +64,20 @@ export function normalizeRoomState(raw: Partial<RoomState>): RoomState {
       team: p.team ?? '',
       role: p.role ?? 'player',
       connected: p.connected ?? true,
+      ...(p.left ? { left: true } : {}),
       isSeedSlot: p.isSeedSlot,
       assignedPlayerId: p.assignedPlayerId ?? null,
       totalScore: p.totalScore ?? 0,
       roundScore: p.roundScore ?? 0,
       rows: rawRows.map((r) => ({
         ...(typeof r.reqId === 'string' ? { reqId: r.reqId } : {}),
+        ...(typeof r.turn === 'number' && Number.isInteger(r.turn) ? { turn: r.turn } : {}),
         ...(Array.isArray(r.tokens) ? { tokens: r.tokens } : {}),
         signals: Array.isArray(r.signals) ? r.signals : [],
         submittedAt: r.submittedAt ?? 0,
       })),
       solvedAt: p.solvedAt ?? null,
+      solvedTurn: p.solvedTurn ?? null,
       solveRank: p.solveRank ?? null,
       craftedReady: p.craftedReady,
     }
@@ -103,6 +106,7 @@ export function normalizeRoomState(raw: Partial<RoomState>): RoomState {
   const activeParticipantIds = normalizeStringIdList(raw.activeParticipantIds)
   const turnTargetIds = normalizeStringIdList(raw.turnTargetIds)
   const turnSubmittedIds = normalizeStringIdList(raw.turnSubmittedIds)
+  const roundWinnerIds = normalizeStringIdList(raw.roundWinnerIds)
   const phase = raw.phase ?? 'lobby'
   const turn =
     typeof raw.turn === 'number' && Number.isInteger(raw.turn) && raw.turn >= 0
@@ -123,17 +127,21 @@ export function normalizeRoomState(raw: Partial<RoomState>): RoomState {
     format: raw.format ?? 'classroom',
     hostId: raw.hostId ?? '',
     version: raw.version ?? 0,
-    protocolVersion: raw.protocolVersion ?? 2,
+    protocolVersion: raw.protocolVersion ?? 3,
     phase,
     round: raw.round ?? 0,
     roundId: raw.roundId ?? 'lobby',
     turn,
     turnTargetIds,
     turnSubmittedIds,
+    roundParticipantCount: raw.roundParticipantCount ?? 0,
+    consecutiveEmptyTurns: raw.consecutiveEmptyTurns ?? 0,
+    roundOutcome: raw.roundOutcome ?? null,
+    roundWinnerIds,
     settings: raw.settings ?? {
       mode: 'classic',
       subject: 'all',
-      timeLimitSec: 180,
+      timeLimitSec: 120,
       totalRounds: 5,
     },
     publicPuzzle: raw.publicPuzzle ?? null,

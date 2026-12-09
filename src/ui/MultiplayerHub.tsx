@@ -45,28 +45,28 @@ const FORMAT_CARDS: {
   {
     id: 'classroom',
     title: '1 vs N',
-    subtitle: '방장이 출제한 같은 수식을 모두가 동시에 풉니다. 직접 출제하거나 과목별 자동 출제를 고를 수 있습니다.',
+    subtitle: '방장이 직접 출제하거나 과목별 자동 출제로 같은 수식을 풉니다. 1등부터 순차 점수를 매기며 마지막 1명이 남으면 라운드가 종료됩니다.',
     icon: GraduationCap,
     accent: '#009b40',
   },
   {
     id: 'tournament',
     title: '반 대항 토너먼트',
-    subtitle: '팀을 입력하면 대진표와 부전승이 자동 생성되고 1:1 경기를 실시간 중계합니다.',
+    subtitle: '팀을 입력하면 대진표와 부전승이 자동 생성됩니다. 더 적은 횟수로 맞힌 팀이 승리하며 같은 턴에 맞히면 재대결합니다.',
     icon: Trophy,
     accent: '#d2992c',
   },
   {
     id: 'group',
-    title: '소그룹 대결 (2~4명)',
-    subtitle: '4자리 코드로 모여 같은 수식을 두고 실시간 추리 대결을 펼칩니다.',
+    title: '친구, 조별방 (2~4명)',
+    subtitle: '컴퓨터가 문제를 랜덤으로 출제하면 같은 턴씩 입력해 누가 적은 횟수로 먼저 맞히는지 겨룹니다.',
     icon: Users,
     accent: '#0758ff',
   },
   {
     id: 'duel1v1',
     title: '1:1 출제 대결',
-    subtitle: '같은 과목과 칸 수로 상대가 풀 수식을 직접 출제해 동시에 대결합니다.',
+    subtitle: '같은 과목과 칸 수로 상대가 풀 수식을 직접 출제합니다. 적은 횟수로 먼저 맞히면 승리, 같은 턴에 맞히면 재대결합니다.',
     icon: Swords,
     accent: '#e02438',
   },
@@ -79,7 +79,28 @@ export function MultiplayerHub({
   generatePuzzle,
   getKeyGroups,
 }: MultiplayerHubProps) {
-  const { room, myId, myRole, transportKind, joinStatus, connecting, error, myOwnRows, myPendingTokens } = roomApi
+  const {
+    room,
+    myId,
+    myRole,
+    transportKind,
+    joinStatus,
+    connecting,
+    error,
+    myOwnRows,
+    myPendingTokens,
+    mySubmitting,
+    myTurnLocked,
+  } = roomApi
+
+  /** Generate a fresh puzzle avoiding an immediate repeat of the previous round's puzzle */
+  const generateDistinctPuzzle = (m: GameMode, s: SubjectId, prevId?: string): Puzzle => {
+    let candidate = generatePuzzle(m, s)
+    for (let i = 0; i < 5 && prevId && candidate.id === prevId; i++) {
+      candidate = generatePuzzle(m, s)
+    }
+    return candidate
+  }
 
   // Hub setup form state
   const [tab, setTab] = useState<'create' | 'join'>(initialTab)
@@ -89,7 +110,7 @@ export function MultiplayerHub({
   const [mode, setMode] = useState<GameMode>('highschool')
   const [subject, setSubject] = useState<SubjectId>('common-2')
   const [duelTokenLength, setDuelTokenLength] = useState<number>(11)
-  const [timeLimitSec, setTimeLimitSec] = useState(180)
+  const [timeLimitSec, setTimeLimitSec] = useState(120)
   const [totalRounds, setTotalRounds] = useState(5)
   const [bracketText, setBracketText] = useState('1반\n2반\n3반\n4반\n5반\n6반')
 
@@ -248,7 +269,7 @@ export function MultiplayerHub({
     setComposeError(null)
 
     if (composeTab === 'auto') {
-      roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))
+      roomApi.startRound(generateDistinctPuzzle(room.settings.mode, room.settings.subject, room.publicPuzzle?.id))
       return
     }
 
@@ -401,13 +422,13 @@ export function MultiplayerHub({
               </div>
 
               <div className="option-block option-box">
-                <span className="option-label">라운드 제한 시간</span>
+                <span className="option-label">한 턴 대기 시간</span>
                 <div className="pill-btn-group pill-cols-4">
                   {[
-                    { sec: 90, label: '90초' },
+                    { sec: 60, label: '1분' },
                     { sec: 120, label: '2분' },
                     { sec: 180, label: '3분' },
-                    { sec: 300, label: '5분' },
+                    { sec: 0, label: '무제한' },
                   ].map((opt) => (
                     <button
                       key={opt.sec}
@@ -734,7 +755,10 @@ export function MultiplayerHub({
                       : room.settings.subject === 'all'
                         ? '고등수학 전체 과목'
                         : subjects.find((s) => s.id === room.settings.subject)?.name}
-                  </strong>, 제한 시간 {room.settings.timeLimitSec}초
+                  </strong>, 한 턴 대기{' '}
+                  {room.settings.timeLimitSec > 0
+                    ? `${Math.round(room.settings.timeLimitSec / 60)}분`
+                    : '무제한'}
                 </span>
                 <button type="button" className="btn-primary" onClick={handleTeacherLaunchRound}>
                   자동 출제로 라운드 시작
@@ -963,14 +987,14 @@ export function MultiplayerHub({
             onStartMatch={(matchId) =>
               roomApi.startTournamentMatch(
                 matchId,
-                generatePuzzle(room.settings.mode, room.settings.subject),
+                generateDistinctPuzzle(room.settings.mode, room.settings.subject, room.publicPuzzle?.id),
               )
             }
             onForceWinner={roomApi.forceMatchWinner}
             onRematch={(matchId) =>
               roomApi.rematchTournamentMatch(
                 matchId,
-                generatePuzzle(room.settings.mode, room.settings.subject),
+                generateDistinctPuzzle(room.settings.mode, room.settings.subject, room.publicPuzzle?.id),
               )
             }
           />
@@ -1032,8 +1056,8 @@ export function MultiplayerHub({
           <div className="forfeit-warning-box" role="note">
             <strong>⚠️ 출제 주의:</strong>{' '}
             {duelCraftMode === 'classic'
-              ? '양변의 값이 같은 9칸 등식을 입력하세요. '
-              : '과목 기호로 성립하는 수식을 입력하세요. '}
+              ? '양변의 값이 같은 9칸 등식을 입력하세요(자동 검증). '
+              : '과목 기호로 성립하는 수식을 입력하세요(문법 자동 검증, 수학적 성립 여부는 라운드 종료 후 공개된 정답으로 확인). '}
             수학적으로 성립하지 않는 식을 출제하면{' '}
             <strong>당신은 무조건 몰수패</strong>를 당하게 됩니다. 반드시 성립하는 식만 출제하세요!
           </div>
@@ -1187,9 +1211,10 @@ export function MultiplayerHub({
           {isHost ? (
             (() => {
               const joinedCount = Object.values(room.players).filter(
-                (p) => p.role === 'player' && !p.isSeedSlot && p.connected,
+                (p) => p.role === 'player' && !p.isSeedSlot && !p.left,
               ).length
               const needMoreForDuel = room.format === 'duel1v1' && joinedCount < 2
+              const needMoreForGroup = room.format === 'group' && joinedCount < 2
               return (
                 <>
                   {needMoreForDuel && (
@@ -1197,21 +1222,32 @@ export function MultiplayerHub({
                       1:1 출제 대결은 상대방 1명이 더 입장하면 시작할 수 있습니다. (현재 {joinedCount}/2명)
                     </div>
                   )}
+                  {needMoreForGroup && (
+                    <div className="wait-pulse">
+                      친구, 조별방은 2~4명이 모이면 시작할 수 있습니다. (현재 {joinedCount}/4명)
+                    </div>
+                  )}
                   <button
                     type="button"
                     className="btn-primary btn-lg"
-                    disabled={needMoreForDuel}
+                    disabled={needMoreForDuel || needMoreForGroup}
                     onClick={() => {
                       if (room.format === 'duel1v1') {
                         setCraftDraft([])
                         setCraftCursor(0)
                         roomApi.startDuelCrafting()
                       } else {
-                        roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))
+                        roomApi.startRound(
+                          generateDistinctPuzzle(room.settings.mode, room.settings.subject, room.publicPuzzle?.id),
+                        )
                       }
                     }}
                   >
-                    {room.format === 'duel1v1' ? '출제 시작' : '라운드 시작'}
+                    {room.format === 'duel1v1'
+                      ? '출제 시작'
+                      : room.format === 'group'
+                        ? '랜덤 문제로 시작'
+                        : '라운드 시작'}
                   </button>
                 </>
               )
@@ -1232,12 +1268,15 @@ export function MultiplayerHub({
               isGrand: boolean
             } | null = null
 
-            if (room.phase === 'finished' || room.phase === 'round-result') {
+            if ((room.phase === 'finished' || room.phase === 'round-result') && room.roundOutcome === 'win') {
               const allPlayers = Object.values(room.players).filter(
                 (p) => p.role === 'player' && !p.isSeedSlot,
               )
               const top = [...allPlayers].sort((a, b) => b.totalScore - a.totalScore)[0]
-              const roundFirst = allPlayers.find((p) => p.solveRank === 1)
+              const winnerId = room.roundWinnerIds?.[0]
+              const roundFirst =
+                (winnerId ? room.players[winnerId] : null) ??
+                allPlayers.find((p) => p.solveRank === 1)
 
               if (room.format === 'tournament' && room.bracket?.championId) {
                 const champSlot = room.players[room.bracket.championId]
@@ -1262,17 +1301,20 @@ export function MultiplayerHub({
                 const isMe = roundFirst.playerId === myId
                 winBanner = {
                   key: `p-win-${room.roundId}-${roundFirst.playerId}`,
-                  badge: '라운드 1위',
+                  badge: room.format === 'classroom' ? '라운드 1위' : '라운드 승리',
                   title: isMe ? '승리했습니다!' : `${roundFirst.name} 승리!`,
-                  subtitle: `${roundFirst.rows.length}회 만에 1등 정답 (+${roundFirst.roundScore.toLocaleString()}점)`,
+                  subtitle:
+                    roundFirst.rows.length > 0
+                      ? `${roundFirst.rows.length}회 만에 정답 (+${roundFirst.roundScore.toLocaleString()}점)`
+                      : '경기 승리가 확정되었습니다!',
                   isGrand: false,
                 }
               }
-            } else if (me?.solveRank === 1) {
+            } else if (room.format === 'classroom' && me?.solveRank === 1) {
               winBanner = {
                 key: `p-first-${room.roundId}-${myId}`,
                 badge: '1위 승리',
-                title: '1등으로 승리했습니다!',
+                title: '1등으로 정답을 맞혔습니다!',
                 subtitle: `${me.rows.length}회 만에 정답 (+${me.roundScore.toLocaleString()}점)`,
                 isGrand: false,
               }
@@ -1336,15 +1378,13 @@ export function MultiplayerHub({
                 </div>
                 {isHost && room.phase === 'playing' && (
                   <div className="live-peers-actions">
-                    {room.turnSubmittedIds.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn-ghost btn-sm"
-                        onClick={roomApi.forceRevealTurn}
-                      >
-                        현재 턴 바로 공개
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={roomApi.forceRevealTurn}
+                    >
+                      현재 턴 마감
+                    </button>
                     <button type="button" className="btn-warn btn-sm" onClick={roomApi.endRound}>
                       라운드 마감
                     </button>
@@ -1364,14 +1404,56 @@ export function MultiplayerHub({
               Boolean(me && !me.solvedAt) &&
               room.turnTargetIds.length > 0 &&
               !room.turnTargetIds.includes(myId)
-            const waitingBanner =
-              room.phase === 'playing' && myPendingTokens
-                ? `${room.turn}회차 수식 제출 완료! 다른 참가자 제출을 기다리는 중… (${submittedCount}/${waitingUnsolved.length}명 제출)`
-                : waitingForNextTurn
-                  ? `진행 중인 ${room.turn}회차가 공개되면 다음 턴부터 바로 참여할 수 있습니다.`
-                  : roomApi.submissionNotice
-                    ? roomApi.submissionNotice
-                    : null
+            const solvedWaitingTurnClose =
+              room.phase === 'playing' && Boolean(me?.solvedAt) && room.format !== 'classroom'
+            const isDrawResult =
+              (room.phase === 'round-result' || room.phase === 'finished') &&
+              room.roundOutcome === 'draw'
+            const isRoundOver = room.phase === 'round-result' || room.phase === 'finished'
+            const winnerIds = room.roundWinnerIds ?? []
+            const iWonRound = isRoundOver && room.roundOutcome === 'win' && winnerIds.includes(myId)
+            const tiedNames = winnerIds
+              .map((id) => room.players[id]?.name ?? id)
+              .join(', ')
+            const unlimitedHint =
+              room.settings.timeLimitSec === 0
+                ? ' (무제한 모드: 이탈하지 않은 미제출자는 방장이 현재 턴 마감으로 넘길 수 있습니다)'
+                : ''
+            const waitingBanner = mySubmitting
+              ? `${room.turn}회차 제출 전송 중… 호스트 응답을 확인하고 있습니다.`
+              : solvedWaitingTurnClose
+                ? `정답입니다! 이번 ${room.turn}회차에 다른 참가자가 제출을 마칠 때까지 기다리는 중… (동시 정답 시 무승부 재대결)`
+                : room.phase === 'playing' && myTurnLocked
+                  ? `${room.turn}회차 제출 완료! 위 신호등 결과를 확인하며 다른 참가자를 기다리는 중… (${submittedCount}/${waitingUnsolved.length}명 제출)${unlimitedHint}`
+                  : waitingForNextTurn
+                    ? `진행 중인 ${room.turn}회차가 끝나면 다음 턴부터 바로 참여할 수 있습니다.`
+                    : roomApi.submissionNotice
+                      ? roomApi.submissionNotice
+                      : null
+
+            const revealTitle = isDrawResult
+              ? '무승부! 재대결이 필요합니다'
+              : room.phase === 'playing' && me?.solvedAt
+                ? room.format === 'classroom'
+                  ? `${me.solveRank}등으로 정답입니다!`
+                  : '정답입니다! 턴 종료 대기 중'
+                : isRoundOver
+                  ? iWonRound
+                    ? room.format === 'classroom' && me?.solveRank
+                      ? `${me.solveRank}등으로 정답 (+${me.roundScore}점)`
+                      : '승리했습니다!'
+                    : room.format === 'classroom' && me?.solvedAt && me.solveRank
+                      ? `${me.solveRank}등으로 정답 (+${me.roundScore}점)`
+                      : room.roundOutcome === 'win' && winnerIds[0]
+                        ? `${room.players[winnerIds[0]]?.name ?? '상대방'} 승리!`
+                        : '라운드가 종료되었습니다'
+                  : null
+
+            const revealSubtitle = isDrawResult
+              ? `같은 ${room.turn}턴에 ${tiedNames || '복수 참가자'}님이 동시에 정답을 맞혀 무승부입니다. 새 문제로 재대결하세요!`
+              : solvedWaitingTurnClose
+                ? '같은 턴에 상대방도 맞히면 무승부로 재대결합니다.'
+                : null
 
             return (
               <PlayBoard
@@ -1379,33 +1461,56 @@ export function MultiplayerHub({
                 keyGroups={activeKeyGroups}
                 rows={myOwnRows}
                 pendingTokens={myPendingTokens}
+                turnLocked={myTurnLocked}
+                unlimitedTime={room.settings.timeLimitSec === 0}
                 recoveredDraft={roomApi.recoveredDraft}
                 disabled={room.phase !== 'playing' || waitingForNextTurn}
                 endsAt={room.endsAt}
                 revealedAnswer={activeRevealedAnswer}
+                revealTitle={revealTitle}
+                revealSubtitle={revealSubtitle}
+                revealTone={
+                  isDrawResult
+                    ? 'draw'
+                    : iWonRound || (room.format === 'classroom' && Boolean(me?.solvedAt)) || (room.phase === 'playing' && Boolean(me?.solvedAt))
+                      ? 'win'
+                      : 'neutral'
+                }
                 onSubmitGuess={roomApi.submitGuess}
                 onNextPuzzle={
-                  isHost && (room.phase === 'round-result' || room.phase === 'finished')
+                  isHost && isRoundOver
                     ? () => {
                         if (room.format === 'duel1v1') {
                           setCraftDraft([])
                           setCraftCursor(0)
                           roomApi.startDuelCrafting()
                         } else {
-                          roomApi.startRound(generatePuzzle(room.settings.mode, room.settings.subject))
+                          roomApi.startRound(
+                            generateDistinctPuzzle(room.settings.mode, room.settings.subject, room.publicPuzzle?.id),
+                          )
                         }
                       }
                     : undefined
                 }
-                nextLabel={room.format === 'duel1v1' ? '다음 1:1 출제 대결 →' : '다음 판 시작 →'}
+                nextLabel={
+                  isDrawResult
+                    ? '재대결 시작 →'
+                    : room.format === 'duel1v1'
+                      ? '다음 1:1 출제 대결 →'
+                      : room.format === 'group'
+                        ? '다음 랜덤 문제 시작 →'
+                        : '다음 판 시작 →'
+                }
                 statusBanner={
-                  me?.solvedAt
+                  room.format === 'classroom' && me?.solvedAt
                     ? `축하합니다! ${me.solveRank}등으로 정답 (+${me.roundScore}점, 누적 ${me.totalScore}점)`
                     : waitingBanner
                       ? waitingBanner
-                      : room.phase === 'round-result' || room.phase === 'finished'
-                        ? '라운드가 종료되었습니다. 아래 정답과 해설을 확인하세요.'
-                        : null
+                      : isDrawResult
+                        ? '같은 턴에 동시 정답으로 비겼습니다. 재대결을 진행해 주세요.'
+                        : room.phase === 'round-result' || room.phase === 'finished'
+                          ? '라운드가 종료되었습니다. 정답과 해설을 확인하세요.'
+                          : null
                 }
               />
             )

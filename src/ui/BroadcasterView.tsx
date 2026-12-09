@@ -52,6 +52,7 @@ export function BroadcasterView({
   }, [room.phase])
 
   const remainingSec = useMemo(() => {
+    if (room.settings.timeLimitSec <= 0) return null
     if (!room.endsAt || room.phase !== 'playing') return room.settings.timeLimitSec
     return Math.max(0, Math.ceil((room.endsAt - now) / 1000))
   }, [now, room.endsAt, room.phase, room.settings.timeLimitSec])
@@ -86,7 +87,10 @@ export function BroadcasterView({
       p.solveRank === 1 ? '🥇' : p.solveRank === 2 ? '🥈' : p.solveRank === 3 ? '🥉' : null
     const sliceCount = isArena || !summaryMode ? 6 : 2
     const visibleRows = p.rows.slice(-sliceCount)
-    const tokenLen = room.publicPuzzle?.tokenLength ?? 9
+    const tokenLen =
+      room.format === 'duel1v1'
+        ? (room.duelPublicPuzzles[p.playerId]?.tokenLength ?? room.publicPuzzle?.tokenLength ?? 9)
+        : (room.publicPuzzle?.tokenLength ?? 9)
 
     return (
       <div
@@ -166,17 +170,24 @@ export function BroadcasterView({
     }
 
     if (room.phase === 'round-result' || room.phase === 'finished') {
+      if (room.roundOutcome !== 'win') return null
       if (room.format === 'tournament' && room.bracket) {
-        // Do not celebrate a previous match if the current match timed out without a winner
         if (room.bracket.activeMatchId) return null
-        const doneMatches = room.bracket.matches.filter((m) => m.status === 'done' && !m.isBye && m.winnerId)
-        const latest = doneMatches[doneMatches.length - 1]
-        if (latest?.winnerId) {
-          const slot = room.players[latest.winnerId]
-          const assigned = slot?.assignedPlayerId ? room.players[slot.assignedPlayerId] : null
-          const winName = assigned ? `${slot.name} (${assigned.name})` : (slot?.name ?? '승자')
+        const winnerId = room.roundWinnerIds?.[0]
+        const winPlayer = winnerId ? room.players[winnerId] : null
+        const winSlot = winnerId
+          ? Object.values(room.players).find(
+              (p) => p.isSeedSlot && (p.playerId === winnerId || p.assignedPlayerId === winnerId),
+            )
+          : null
+        const winName = winSlot
+          ? winPlayer && winPlayer.playerId !== winSlot.playerId
+            ? `${winSlot.name} (${winPlayer.name})`
+            : winSlot.name
+          : winPlayer?.name
+        if (winName) {
           return {
-            key: `tmatch-${room.roundId}-${latest.id}-${latest.winnerId}`,
+            key: `tmatch-${room.roundId}-${winnerId}`,
             badge: '경기 승리',
             title: `${winName} 승리!`,
             subtitle: '다음 라운드에 진출합니다!',
@@ -198,19 +209,20 @@ export function BroadcasterView({
         }
       }
 
-      const firstSolver = playerList.find((p) => p.solveRank === 1)
+      const winnerId = room.roundWinnerIds?.[0]
+      const firstSolver = (winnerId ? room.players[winnerId] : null) ?? playerList.find((p) => p.solveRank === 1)
       if (firstSolver) {
         return {
           key: `round-${room.roundId}-${firstSolver.playerId}`,
-          badge: `${room.round}라운드 1위`,
+          badge: room.format === 'classroom' ? `${room.round}라운드 1위` : '라운드 승리',
           title: `${firstSolver.team ? `[${firstSolver.team}] ` : ''}${firstSolver.name} 승리!`,
-          subtitle: `${firstSolver.rows.length}회 만에 1등 정답 (+${firstSolver.roundScore.toLocaleString()}점)`,
+          subtitle: `${firstSolver.rows.length}회 만에 정답 (+${firstSolver.roundScore.toLocaleString()}점)`,
           isGrandChampion: false,
         }
       }
     }
     return null
-  }, [playerList, room.bracket, room.format, room.phase, room.players, room.roomCode, room.round, room.roundId])
+  }, [playerList, room.bracket, room.format, room.phase, room.players, room.roomCode, room.round, room.roundId, room.roundOutcome, room.roundWinnerIds])
 
   return (
     <div className="broadcaster-stage">
@@ -244,7 +256,7 @@ export function BroadcasterView({
                 ? '반 대항 토너먼트'
                 : room.format === 'duel1v1'
                   ? '1:1 출제 대결'
-                  : '소그룹 대결'}
+                  : '친구, 조별방'}
           </span>
           {room.publicPuzzle?.unit && (
             <span className="bc-unit-chip">
@@ -268,9 +280,9 @@ export function BroadcasterView({
             )
           })()}
           <span
-            className={`bc-timer-chip bc-timer-lg ${remainingSec <= 20 && room.phase === 'playing' ? 'urgent' : ''}`}
+            className={`bc-timer-chip bc-timer-lg ${remainingSec !== null && remainingSec <= 15 && room.phase === 'playing' ? 'urgent' : ''}`}
           >
-            <Timer size={18} /> {formatClock(remainingSec)}
+            <Timer size={18} /> {remainingSec === null ? '무제한' : formatClock(remainingSec)}
           </span>
         </div>
 
@@ -291,9 +303,9 @@ export function BroadcasterView({
               {room.broadcasterRevealTokens ? '수식 공개 중' : '신호등만 표시'}
             </button>
           )}
-          {isHost && room.phase === 'playing' && room.turnSubmittedIds.length > 0 && onForceRevealTurn && (
+          {isHost && room.phase === 'playing' && onForceRevealTurn && (
             <button type="button" className="btn-primary btn-sm" onClick={onForceRevealTurn}>
-              현재 턴 바로 공개
+              현재 턴 마감
             </button>
           )}
           {isHost && room.phase === 'playing' && onEndRound && (
@@ -317,35 +329,82 @@ export function BroadcasterView({
         </div>
       </div>
 
-      {/* Round Result / Answer Reveal Banner */}
-      {(room.phase === 'round-result' || room.phase === 'finished') && room.revealedAnswer && (
-        <div className="bc-reveal-banner">
-          <div className="bc-reveal-label">
-            <Award size={20} /> 정답 수식 공개
-          </div>
-          <div className="bc-reveal-scroll">
-            <div className="bc-reveal-tiles">
-              {room.revealedAnswer.tokens.map((tok, i) => (
-                <SignalTile key={i} index={i} token={tok} signal="green" />
-              ))}
+      {/* Round Result / Answer Reveal Banner — supports single shared answer AND 1:1 dual answers */}
+      {(room.phase === 'round-result' || room.phase === 'finished') &&
+        (room.revealedAnswer ||
+          (room.format === 'duel1v1' && Object.keys(room.duelRevealedAnswers).length > 0)) && (
+          <div className={`bc-reveal-banner ${room.roundOutcome === 'draw' ? 'bc-reveal-draw' : ''}`}>
+            <div className="bc-reveal-label">
+              <Award size={20} />{' '}
+              {room.roundOutcome === 'draw'
+                ? '동시 정답 무승부 — 정답 수식 공개'
+                : '정답 수식 공개'}
             </div>
+            {room.revealedAnswer ? (
+              <>
+                <div className="bc-reveal-scroll">
+                  <div
+                    className={`bc-reveal-tiles ${room.revealedAnswer.tokens.length >= 11 ? 'signal-grid-dense' : ''}`}
+                    style={{ ['--cols' as string]: room.revealedAnswer.tokens.length }}
+                  >
+                    {room.revealedAnswer.tokens.map((tok, i) => (
+                      <SignalTile key={i} index={i} token={tok} signal="green" />
+                    ))}
+                  </div>
+                </div>
+                <div className="bc-reveal-text">
+                  <MathEquation tokens={room.revealedAnswer.tokens} />
+                </div>
+                {room.revealedAnswer.explanation && (
+                  <p className="bc-reveal-explain">{room.revealedAnswer.explanation}</p>
+                )}
+              </>
+            ) : (
+              Object.entries(room.duelRevealedAnswers).map(([pid, ans]) => (
+                <div key={pid} style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                  <strong style={{ fontSize: 13 }}>
+                    {room.players[pid]?.name ?? pid} 문제 정답
+                  </strong>
+                  <div className="bc-reveal-scroll">
+                    <div
+                      className={`bc-reveal-tiles ${ans.tokens.length >= 11 ? 'signal-grid-dense' : ''}`}
+                      style={{ ['--cols' as string]: ans.tokens.length }}
+                    >
+                      {ans.tokens.map((tok, i) => (
+                        <SignalTile key={i} index={i} token={tok} signal="green" />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="bc-reveal-text">
+                    <MathEquation tokens={ans.tokens} />
+                  </div>
+                </div>
+              ))
+            )}
           </div>
-          <div className="bc-reveal-text">
-            <MathEquation tokens={room.revealedAnswer.tokens} />
-          </div>
-          {room.revealedAnswer.explanation && (
-            <p className="bc-reveal-explain">{room.revealedAnswer.explanation}</p>
-          )}
-        </div>
-      )}
+        )}
 
       {/* Tournament Arena + Bracket */}
       {room.format === 'tournament' && room.bracket ? (
         <div className="bc-tournament-layout">
           {room.phase === 'round-result' && room.bracket.activeMatchId && (
             <div className="status-banner" role="status">
-              제한 시간이 만료되어 정답자가 없습니다. 대진표에서 <strong>승리 확정</strong> 또는{' '}
-              <strong>재경기</strong>를 선택해 주세요.
+              {room.roundOutcome === 'draw' ? (
+                <>
+                  같은 턴에 동시 정답으로 <strong>무승부</strong>입니다! 대진표에서{' '}
+                  <strong>재경기</strong>를 시작해 승부를 가려 주세요.
+                </>
+              ) : room.roundOutcome === 'manual-end' ? (
+                <>
+                  방장이 라운드를 마감했습니다. 대진표에서 <strong>승리 확정</strong> 또는{' '}
+                  <strong>재경기</strong>를 선택해 주세요.
+                </>
+              ) : (
+                <>
+                  시간 만료로 정답자 없이 종료되었습니다. 대진표에서 <strong>승리 확정</strong> 또는{' '}
+                  <strong>재경기</strong>를 선택해 주세요.
+                </>
+              )}
             </div>
           )}
           {activeMatch && arenaPlayerA && arenaPlayerB && (
@@ -361,6 +420,7 @@ export function BroadcasterView({
             players={room.players}
             isHost={isHost}
             roomPhase={room.phase}
+            roundOutcome={room.roundOutcome}
             onAssignSlot={onAssignSlot}
             onStartMatch={onStartMatch}
             onForceWinner={onForceWinner}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Lightbulb, Sparkles, CheckCircle2, Timer, Info } from 'lucide-react'
+import { Lightbulb, Sparkles, CheckCircle2, Timer, Info, ChevronDown, ChevronUp } from 'lucide-react'
 import { computeKeypadSignals, normalizeClassicToken } from '../engine/signal'
 import type { GameMode, GuessRow, SubjectId, TokenKeyGroup } from '../engine/types'
 import type { RevealedAnswer } from '../multiplayer/types'
@@ -23,16 +23,24 @@ interface PlayBoardProps {
   puzzle: PlayablePuzzleMeta
   keyGroups: TokenKeyGroup[]
   rows: GuessRow[]
-  /** Tokens already submitted by the local player for the current simultaneous turn while waiting */
+  /** Tokens currently in-flight over the network before host returns immediate graded signals */
   pendingTokens?: string[] | null
-  /** Restored draft if an in-flight guess was not accepted (e.g. turn force-revealed before arrival) */
+  /** True when the player already submitted in this turn and must wait for others (own signals already visible!) */
+  turnLocked?: boolean
+  /** True when room uses unlimited per-turn time (timeLimitSec === 0) */
+  unlimitedTime?: boolean
+  /** Restored draft if an in-flight guess was not accepted (e.g. turn closed before arrival) */
   recoveredDraft?: { key: string; tokens: string[] } | null
   disabled?: boolean
   showHintButton?: boolean
-  /** Optional authoritative round deadline timestamp (ms) */
+  /** Optional authoritative per-turn deadline timestamp (ms) */
   endsAt?: number | null
   /** Revealed answer & explanation (shown once solved or round ends) */
   revealedAnswer?: RevealedAnswer | null
+  /** Custom title/subtitle for reveal card (e.g. draw rematch or mode result) */
+  revealTitle?: string | null
+  revealSubtitle?: string | null
+  revealTone?: 'win' | 'draw' | 'neutral'
   onSubmitGuess: (tokens: string[]) => void
   onNextPuzzle?: () => void
   nextLabel?: string
@@ -51,11 +59,16 @@ export function PlayBoard({
   keyGroups,
   rows,
   pendingTokens = null,
+  turnLocked = false,
+  unlimitedTime = false,
   recoveredDraft = null,
   disabled = false,
   showHintButton = true,
   endsAt = null,
   revealedAnswer = null,
+  revealTitle = null,
+  revealSubtitle = null,
+  revealTone,
   onSubmitGuess,
   onNextPuzzle,
   nextLabel = '다음 문제',
@@ -65,6 +78,7 @@ export function PlayBoard({
   const [draft, setDraft] = useState<string[]>(() => new Array<string>(targetLen).fill(''))
   const [cursor, setCursor] = useState(0)
   const [hintOpen, setHintOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [shake, setShake] = useState(false)
   const [now, setNow] = useState(() => Date.now())
 
@@ -75,6 +89,7 @@ export function PlayBoard({
     setDraft(new Array<string>(puzzle.tokenLength).fill(''))
     setCursor(0)
     setHintOpen(false)
+    setHistoryOpen(false)
     if (gridScrollRef.current) {
       gridScrollRef.current.scrollTo({ left: 0, top: 0 })
     }
@@ -105,7 +120,7 @@ export function PlayBoard({
   const isSolved = Boolean(solvedRow)
   const remainingSec = endsAt ? Math.max(0, Math.ceil((endsAt - now) / 1000)) : null
   const timedOut = remainingSec !== null && remainingSec <= 0
-  const isWaitingTurn = Boolean(pendingTokens)
+  const isWaitingTurn = Boolean(pendingTokens) || turnLocked
   const locked = disabled || isSolved || timedOut || isWaitingTurn
 
   useEffect(() => {
@@ -253,6 +268,7 @@ export function PlayBoard({
   }, [allowedTokens, handleBackspace, handleClear, handleSubmit, handleToken, locked, puzzle.mode, targetLen])
 
   const showRevealCard = isSolved || Boolean(revealedAnswer && disabled)
+  const effectiveTone = revealTone ?? (isSolved ? 'win' : 'neutral')
   const unitParts = puzzle.unit?.split(' / ') ?? []
 
   return (
@@ -272,14 +288,18 @@ export function PlayBoard({
             </>
           )}
           <span className="meta-pill meta-len">{targetLen}칸</span>
-          {remainingSec !== null && (
-            <span className={`meta-pill meta-timer ${remainingSec <= 20 ? 'urgent' : ''}`}>
+          {remainingSec !== null ? (
+            <span className={`meta-pill meta-timer ${remainingSec <= 15 ? 'urgent' : ''}`}>
               <Timer size={13} /> {formatClock(remainingSec)}
             </span>
-          )}
+          ) : unlimitedTime && !disabled ? (
+            <span className="meta-pill meta-timer">
+              <Timer size={13} /> 무제한
+            </span>
+          ) : null}
         </div>
 
-        {showHintButton && puzzle.hint && !isSolved && (
+        {showHintButton && puzzle.hint && !showRevealCard && (
           <button
             type="button"
             className={`hint-toggle-btn ${hintOpen ? 'open' : ''}`}
@@ -310,88 +330,123 @@ export function PlayBoard({
         </div>
       )}
 
-      {/* Full-width responsive grid so 9~13 token boards always fit within smartphone screen width */}
-      <div ref={gridScrollRef} className="signal-grid-scroll">
-        <div
-          className={`signal-grid ${targetLen >= 11 ? 'signal-grid-dense' : ''}`}
-          style={{ ['--cols' as string]: targetLen }}
-        >
-          {rows.map((row, rIdx) => (
-            <div key={rIdx} className="signal-row">
-              <div className="signal-row-cells">
-                {row.tokens.map((tok, cIdx) => (
-                  <SignalTile key={cIdx} index={cIdx} token={tok} signal={row.signals[cIdx]} />
-                ))}
-              </div>
-            </div>
-          ))}
-
-          {pendingTokens && !isSolved && !disabled && !timedOut && (
-            <div className="signal-row signal-row-pending" aria-label="현재 턴 제출 완료, 결과 대기 중">
-              <div className="signal-row-cells">
-                {pendingTokens.map((tok, cIdx) => (
-                  <SignalTile key={cIdx} index={cIdx} token={tok} />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {!isSolved && !disabled && !timedOut && !pendingTokens && (
-            <div className={`signal-row signal-row-input ${shake ? 'shake' : ''}`}>
-              <div className="signal-row-cells">
-                {draft.map((tok, cIdx) => (
-                  <SignalTile
-                    key={cIdx}
-                    index={cIdx}
-                    token={tok}
-                    active={cursor === cIdx}
-                    onClick={() => setCursor(cIdx)}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
+      {/* One-screen answer reveal: rendered at TOP when round ends or solved so nothing is clipped below the fold */}
       {showRevealCard && (
-        <div className={`solved-card ${!isSolved ? 'revealed-only' : ''}`} role="status" aria-live="polite">
+        <div
+          className={`solved-card ${effectiveTone === 'draw' ? 'draw-card' : effectiveTone === 'neutral' ? 'revealed-only' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
           <div className="solved-head">
-            {isSolved ? (
-              <CheckCircle2 size={24} className="solved-icon" />
+            {effectiveTone === 'win' ? (
+              <CheckCircle2 size={22} className="solved-icon" />
             ) : (
-              <Info size={24} className="revealed-icon" />
+              <Info size={22} className="revealed-icon" />
             )}
             <div>
-              <strong>{isSolved ? '정답입니다!' : '라운드가 종료되었습니다'}</strong>
+              <strong>
+                {revealTitle ?? (isSolved ? '정답입니다!' : '라운드가 종료되었습니다')}
+              </strong>
               <span>
-                {isSolved
-                  ? `${rows.length}번 만에 수식을 맞혔어요.`
-                  : revealedAnswer?.explanation
-                    ? '공개된 정답 수식과 교과 해설을 확인해 보세요.'
-                    : '공개된 정답을 확인하세요.'}
+                {revealSubtitle ??
+                  (isSolved
+                    ? `${rows.length}회 만에 수식을 맞혔어요.`
+                    : revealedAnswer?.explanation
+                      ? '공개된 정답 수식과 교과 해설을 확인해 보세요.'
+                      : '공개된 정답을 확인하세요.')}
               </span>
             </div>
           </div>
 
-          {revealedAnswer && (
-            <div className="solved-equation">
-              <MathEquation tokens={revealedAnswer.tokens} />
-            </div>
-          )}
+          {(revealedAnswer?.tokens ?? solvedRow?.tokens) && (() => {
+            const displayTokens = revealedAnswer?.tokens ?? solvedRow!.tokens
+            return (
+              <>
+                <div
+                  className={`solved-tiles-grid ${displayTokens.length >= 11 ? 'signal-grid-dense' : ''}`}
+                  style={{ ['--cols' as string]: displayTokens.length }}
+                >
+                  {displayTokens.map((tok, i) => (
+                    <SignalTile key={i} index={i} token={tok} signal="green" />
+                  ))}
+                </div>
+                <div className="solved-equation">
+                  <MathEquation tokens={displayTokens} />
+                </div>
+              </>
+            )
+          })()}
 
           {revealedAnswer?.explanation && (
             <div className="solved-explain">
-              <Sparkles size={16} />
+              <Sparkles size={15} />
               <p>{revealedAnswer.explanation}</p>
             </div>
           )}
 
-          {onNextPuzzle && (
-            <button type="button" className="btn-primary solved-next-btn" onClick={onNextPuzzle}>
-              {nextLabel}
-            </button>
-          )}
+          <div className="solved-footer-actions">
+            {rows.length > 0 && (
+              <button
+                type="button"
+                className="btn-ghost btn-sm solved-history-toggle"
+                onClick={() => setHistoryOpen((v) => !v)}
+              >
+                {historyOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                내 풀이 기록 ({rows.length}회)
+              </button>
+            )}
+            {onNextPuzzle && (
+              <button type="button" className="btn-primary solved-next-btn" onClick={onNextPuzzle}>
+                {nextLabel}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Full-width responsive grid: shown live while playing, or toggled cleanly on answer reveal */}
+      {(!showRevealCard || historyOpen) && (
+        <div ref={gridScrollRef} className="signal-grid-scroll">
+          <div
+            className={`signal-grid ${targetLen >= 11 ? 'signal-grid-dense' : ''}`}
+            style={{ ['--cols' as string]: targetLen }}
+          >
+            {rows.map((row, rIdx) => (
+              <div key={rIdx} className="signal-row">
+                <div className="signal-row-cells">
+                  {row.tokens.map((tok, cIdx) => (
+                    <SignalTile key={cIdx} index={cIdx} token={tok} signal={row.signals[cIdx]} />
+                  ))}
+                </div>
+              </div>
+            ))}
+
+            {pendingTokens && !isSolved && !disabled && !timedOut && (
+              <div className="signal-row signal-row-pending" aria-label="제출 전송 중">
+                <div className="signal-row-cells">
+                  {pendingTokens.map((tok, cIdx) => (
+                    <SignalTile key={cIdx} index={cIdx} token={tok} />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!isSolved && !disabled && !timedOut && !isWaitingTurn && (
+              <div className={`signal-row signal-row-input ${shake ? 'shake' : ''}`}>
+                <div className="signal-row-cells">
+                  {draft.map((tok, cIdx) => (
+                    <SignalTile
+                      key={cIdx}
+                      index={cIdx}
+                      token={tok}
+                      active={cursor === cIdx}
+                      onClick={() => setCursor(cIdx)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

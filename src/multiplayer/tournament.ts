@@ -139,11 +139,16 @@ export function completeTournamentMatch(
 }
 
 /**
- * Kahoot-style Classroom Speed + Accuracy Scoring:
- * - Base solve score: 1000
- * - Rank bonus: 1st +500, 2nd +350, 3rd +250, 4th +150, 5th+ +50
- * - Speed bonus: up to +300 proportional to remaining time
- * - Efficiency bonus: max(0, 200 - (attempts - 1) * 30)
+ * Sequential N-player ranking score for 1 vs N mode:
+ * Awards N*100 for 1st, (N-1)*100 for 2nd, ..., 100 for Nth place (unsolved = 0).
+ */
+export function calculateSequentialRankScore(rank: number, totalParticipants: number): number {
+  const n = Math.max(1, totalParticipants)
+  return Math.max(1, n - rank + 1) * 100
+}
+
+/**
+ * Legacy classroom speed+accuracy helper kept for compatibility.
  */
 export function calculateClassroomScore(params: {
   rank: number
@@ -163,7 +168,7 @@ export function calculateClassroomScore(params: {
             ? 150
             : 50
 
-  const limitMs = Math.max(1000, params.timeLimitSec * 1000)
+  const limitMs = Math.max(1000, (params.timeLimitSec || 120) * 1000)
   const remainRatio = Math.max(0, Math.min(1, 1 - params.elapsedMs / limitMs))
   const speedBonus = Math.round(remainRatio * 300)
   const efficiencyBonus = Math.max(0, 200 - Math.max(0, params.attempts - 1) * 30)

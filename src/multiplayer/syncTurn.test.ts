@@ -2,10 +2,12 @@ import { describe, it, expect } from 'vitest'
 import type { Puzzle } from '../engine/types'
 import { generateTournamentBracket } from './tournament'
 import {
+  closeTurnTransition,
   createEmptyHostVault,
   forceMatchWinnerTransition,
   handleCraftTransition,
   handleGuessTransition,
+  handleLeaveTransition,
   handlePresenceTransition,
   rematchTournamentMatchTransition,
   startDuelCraftingTransition,
@@ -13,13 +15,6 @@ import {
   startTournamentMatchTransition,
 } from './turnEngine'
 import type { PlayerProgress, RoomState } from './types'
-
-const CLASSIC_9: Puzzle = {
-  id: 'classic-9',
-  mode: 'classic',
-  subject: 'all',
-  tokens: ['1', '2', '×', '3', '+', '4', '=', '4', '0'],
-}
 
 const PUZZLE_A: Puzzle = {
   id: 'puz-a',
@@ -46,28 +41,36 @@ function makePlayer(id: string, name: string, overrides: Partial<PlayerProgress>
     roundScore: 0,
     rows: [],
     solvedAt: null,
+    solvedTurn: null,
     solveRank: null,
     ...overrides,
   }
 }
 
-function makeLobbyRoom(format: RoomState['format'], players: Record<string, PlayerProgress>, hostId = 'host'): RoomState {
+function makeLobbyRoom(
+  format: RoomState['format'],
+  players: Record<string, PlayerProgress>,
+  opts: { hostId?: string; timeLimitSec?: number } = {},
+): RoomState {
   return {
     roomCode: 'ABCD',
     format,
-    hostId,
+    hostId: opts.hostId ?? 'host',
     version: 1,
-    protocolVersion: 2,
+    protocolVersion: 3,
     phase: 'lobby',
     round: 0,
     roundId: 'lobby',
     turn: 0,
     turnTargetIds: [],
     turnSubmittedIds: [],
+    consecutiveEmptyTurns: 0,
+    roundOutcome: null,
+    roundWinnerIds: [],
     settings: {
       mode: 'classic',
       subject: 'all',
-      timeLimitSec: 180,
+      timeLimitSec: opts.timeLimitSec ?? 120,
       totalRounds: 5,
     },
     publicPuzzle: null,
@@ -84,19 +87,20 @@ function makeLobbyRoom(format: RoomState['format'], players: Record<string, Play
   }
 }
 
-describe('Simultaneous turn engine & edge cases', () => {
-  it('waits for all turn targets before grading & advancing turn, preserving reqId', () => {
+describe('v1.3.0 simultaneous turn engine, immediate signals, per-turn timer & mode rules', () => {
+  it('grades immediately so submitter sees own signals right away while staying strictly turn-locked until others submit', () => {
     const vault = createEmptyHostVault()
     const lobby = makeLobbyRoom('classroom', {
-      host: makePlayer('host', '방장', { role: 'host' }),
+      host: makePlayer('host', '교사', { role: 'host' }),
       pA: makePlayer('pA', '학생A'),
       pB: makePlayer('pB', '학생B'),
     })
     const playing = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
     expect(playing.turn).toBe(1)
     expect(playing.turnTargetIds).toEqual(['pA', 'pB'])
+    expect(playing.endsAt).toBe(10000 + 120_000)
 
-    // A submits wrong guess -> stored in pending, not graded yet
+    // A submits wrong guess -> IMMEDIATELY graded in hostFullRows, yet turn stays 1 and A is locked!
     const afterA = handleGuessTransition(playing, vault, {
       playerId: 'pA',
       roundId: playing.roundId,
@@ -107,319 +111,438 @@ describe('Simultaneous turn engine & edge cases', () => {
     })
     expect(afterA.turn).toBe(1)
     expect(afterA.turnSubmittedIds).toEqual(['pA'])
-    expect(vault.hostFullRows['pA']).toBeUndefined()
+    expect(vault.hostFullRows['pA']?.length).toBe(1)
+    expect(vault.hostFullRows['pA']?.[0].reqId).toBe('req-A1')
 
-    // B submits wrong guess -> both graded simultaneously, turn advances to 2
-    const afterB = handleGuessTransition(afterA, vault, {
+    // A attempting to submit again in Turn 1 is strictly rejected
+    const dupA = handleGuessTransition(afterA, vault, {
+      playerId: 'pA',
+      roundId: playing.roundId,
+      reqId: 'req-A1-dup',
+      tokens: PUZZLE_A.tokens,
+      submittedTurn: 1,
+      now: 11500,
+    })
+    expect(dupA).toBe(afterA)
+
+    // Transient mobile offline flicker for B must NOT unlock A to race ahead!
+    const afterFlicker = handlePresenceTransition(afterA, vault, {
+      pB: { online: false, ts: 12000 },
+    })
+    expect(afterFlicker.turn).toBe(1)
+
+    // B submits -> Turn 1 closes, Turn 2 opens with a fresh per-turn timer!
+    const afterB = handleGuessTransition(afterFlicker, vault, {
       playerId: 'pB',
       roundId: playing.roundId,
       reqId: 'req-B1',
       tokens: WRONG_GUESS,
       submittedTurn: 1,
-      now: 12000,
+      now: 15000,
     })
     expect(afterB.turn).toBe(2)
     expect(afterB.turnSubmittedIds).toEqual([])
-    expect(vault.hostFullRows['pA']?.length).toBe(1)
-    expect(vault.hostFullRows['pA']?.[0].reqId).toBe('req-A1')
-    expect(vault.hostFullRows['pB']?.length).toBe(1)
-    expect(vault.hostFullRows['pB']?.[0].reqId).toBe('req-B1')
+    expect(afterB.endsAt).toBe(15000 + 120_000)
   })
 
-  it('rejects missing, non-integer, zero, stale-turn, and duplicate submissions', () => {
+  it('supports unlimited per-turn timer (0 -> endsAt=null) and timed turn rollover + AFK cap', () => {
     const vault = createEmptyHostVault()
-    const lobby = makeLobbyRoom('group', {
-      host: makePlayer('host', '방장'),
-      pB: makePlayer('pB', '참가자B'),
-    })
-    const playing = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
+    const unlimitedLobby = makeLobbyRoom(
+      'group',
+      { host: makePlayer('host', '방장'), p2: makePlayer('p2', '친구') },
+      { timeLimitSec: 0 },
+    )
+    const unlimitedPlay = startRoundTransition(unlimitedLobby, vault, PUZZLE_A, 10000)
+    expect(unlimitedPlay.endsAt).toBeNull()
 
-    // Missing turn
-    expect(
-      handleGuessTransition(playing, vault, {
-        playerId: 'host',
-        roundId: playing.roundId,
-        reqId: 'r1',
-        tokens: WRONG_GUESS,
-        submittedTurn: undefined,
-        now: 11000,
-      }),
-    ).toBe(playing)
+    // 1-minute per-turn timer: timeout on Turn 1 advances cleanly to Turn 2 with new 60s timer
+    const vault2 = createEmptyHostVault()
+    const timedLobby = makeLobbyRoom(
+      'group',
+      { host: makePlayer('host', '방장'), p2: makePlayer('p2', '친구') },
+      { timeLimitSec: 60 },
+    )
+    const t1 = startRoundTransition(timedLobby, vault2, PUZZLE_A, 10000)
+    expect(t1.endsAt).toBe(70000)
+    const t2 = closeTurnTransition(t1, vault2, { now: 70000, timedOut: true })
+    expect(t2.phase).toBe('playing')
+    expect(t2.turn).toBe(2)
+    expect(t2.endsAt).toBe(130000)
+    expect(t2.consecutiveEmptyTurns).toBe(1)
 
-    // Zero / float / stale turn
-    for (const badTurn of [0, -1, 1.5, 2]) {
-      expect(
-        handleGuessTransition(playing, vault, {
-          playerId: 'host',
-          roundId: playing.roundId,
-          reqId: `r-bad-${badTurn}`,
-          tokens: WRONG_GUESS,
-          submittedTurn: badTurn,
-          now: 11000,
-        }),
-      ).toBe(playing)
-    }
-
-    // Valid turn 1 submission
-    const afterHost = handleGuessTransition(playing, vault, {
-      playerId: 'host',
-      roundId: playing.roundId,
-      reqId: 'r-ok',
-      tokens: WRONG_GUESS,
-      submittedTurn: 1,
-      now: 11000,
-    })
-    expect(afterHost.turnSubmittedIds).toEqual(['host'])
-
-    // Second submission in same turn by same player rejected
-    expect(
-      handleGuessTransition(afterHost, vault, {
-        playerId: 'host',
-        roundId: playing.roundId,
-        reqId: 'r-dup2',
-        tokens: PUZZLE_A.tokens,
-        submittedTurn: 1,
-        now: 11500,
-      }),
-    ).toBe(afterHost)
+    // 2nd consecutive empty timed-out turn closes the abandoned round cleanly
+    const t3 = closeTurnTransition(t2, vault2, { now: 130000, timedOut: true })
+    expect(t3.phase).toBe('round-result')
+    expect(t3.roundOutcome).toBe('timeout')
   })
 
-  it('locks turnTargetIds so late joiners do not stall the current turn and join on next turn', () => {
-    const vault = createEmptyHostVault()
-    const lobby = makeLobbyRoom('group', {
-      host: makePlayer('host', '방장'),
-      pA: makePlayer('pA', '학생A'),
-    })
-    const playing = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
-    expect(playing.turnTargetIds).toEqual(['host', 'pA'])
-
-    // Simulate late joiner pLate entering mid-turn 1 (added to activeParticipantIds, NOT turnTargetIds)
-    const withLate: RoomState = {
-      ...playing,
-      players: { ...playing.players, pLate: makePlayer('pLate', '늦참') },
-      activeParticipantIds: [...playing.activeParticipantIds, 'pLate'],
-    }
-
-    // Late joiner cannot submit in turn 1
-    expect(
-      handleGuessTransition(withLate, vault, {
-        playerId: 'pLate',
-        roundId: playing.roundId,
-        reqId: 'r-late',
-        tokens: WRONG_GUESS,
-        submittedTurn: 1,
-        now: 11000,
-      }),
-    ).toBe(withLate)
-
-    // host + pA submit -> turn 1 closes without waiting for pLate, and turn 2 includes pLate!
-    const s1 = handleGuessTransition(withLate, vault, {
-      playerId: 'host',
-      roundId: playing.roundId,
-      reqId: 'r-h1',
-      tokens: WRONG_GUESS,
-      submittedTurn: 1,
-      now: 11100,
-    })
-    const s2 = handleGuessTransition(s1, vault, {
-      playerId: 'pA',
-      roundId: playing.roundId,
-      reqId: 'r-a1',
-      tokens: WRONG_GUESS,
-      submittedTurn: 1,
-      now: 11200,
-    })
-    expect(s2.turn).toBe(2)
-    expect(s2.turnTargetIds).toEqual(['host', 'pA', 'pLate'])
-  })
-
-  it('flushes pending guesses when remaining targets disconnect (including all-offline) and closes round when last unsolved disconnects', () => {
+  it('1 vs N awards sequential N-player rank scores and ends round immediately when 1 unsolved remains', () => {
     const vault = createEmptyHostVault()
     const lobby = makeLobbyRoom('classroom', {
-      host: makePlayer('host', '방장', { role: 'host' }),
+      host: makePlayer('host', '교사', { role: 'host' }),
       pA: makePlayer('pA', '학생A'),
       pB: makePlayer('pB', '학생B'),
+      pC: makePlayer('pC', '학생C'),
     })
-    const playing = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
+    const t1 = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
 
-    // Case 1: A submits, then BOTH A and B disconnect -> A's pending guess still flushes!
-    const afterA = handleGuessTransition(playing, vault, {
+    // Turn 1: A solves first (1등 -> 3 * 100 = 300점); 2 unsolved remain (B, C) so round continues
+    const sA = handleGuessTransition(t1, vault, {
       playerId: 'pA',
-      roundId: playing.roundId,
-      reqId: 'req-A',
-      tokens: WRONG_GUESS,
+      roundId: t1.roundId,
+      reqId: 'a1',
+      tokens: PUZZLE_A.tokens,
       submittedTurn: 1,
       now: 11000,
     })
-    const afterBothOff = handlePresenceTransition(afterA, vault, {
-      pA: { online: false, ts: 12000 },
-      pB: { online: false, ts: 12000 },
-    })
-    expect(afterBothOff.turn).toBe(2)
-    expect(Object.keys(vault.pendingTurnGuesses)).toHaveLength(0)
-    expect(vault.hostFullRows['pA']?.length).toBe(1)
+    expect(sA.phase).toBe('playing')
+    expect(sA.players.pA.solveRank).toBe(1)
+    expect(sA.players.pA.roundScore).toBe(300)
 
-    // Case 2: A solved on turn 1, B did not solve; on turn 2 with empty pending queue, B disconnects -> round ends cleanly
-    const vault2 = createEmptyHostVault()
-    const p2 = startRoundTransition(lobby, vault2, PUZZLE_A, 20000)
-    const p2A = handleGuessTransition(p2, vault2, {
-      playerId: 'pA',
-      roundId: p2.roundId,
-      reqId: 'req-solve',
-      tokens: PUZZLE_A.tokens,
-      submittedTurn: 1,
-      now: 21000,
-    })
-    const p2B = handleGuessTransition(p2A, vault2, {
+    // B & C miss Turn 1 -> Turn 2 opens for [pB, pC]
+    const sB1 = handleGuessTransition(sA, vault, {
       playerId: 'pB',
-      roundId: p2.roundId,
-      reqId: 'req-wrong',
+      roundId: t1.roundId,
+      reqId: 'b1',
       tokens: WRONG_GUESS,
       submittedTurn: 1,
-      now: 22000,
+      now: 12000,
     })
-    expect(p2B.phase).toBe('playing')
-    expect(p2B.turn).toBe(2)
+    const sC1 = handleGuessTransition(sB1, vault, {
+      playerId: 'pC',
+      roundId: t1.roundId,
+      reqId: 'c1',
+      tokens: WRONG_GUESS,
+      submittedTurn: 1,
+      now: 13000,
+    })
+    expect(sC1.turn).toBe(2)
+    expect(sC1.turnTargetIds).toEqual(['pB', 'pC'])
 
-    const afterBOff = handlePresenceTransition(p2B, vault2, {
-      pB: { online: false, ts: 23000 },
+    // Turn 2: B solves (2등 -> 2 * 100 = 200점) -> only 1 unsolved (C) remains -> ROUND IMMEDIATELY ENDS!
+    const sB2 = handleGuessTransition(sC1, vault, {
+      playerId: 'pB',
+      roundId: t1.roundId,
+      reqId: 'b2',
+      tokens: PUZZLE_A.tokens,
+      submittedTurn: 2,
+      now: 15000,
     })
-    expect(afterBOff.phase).toBe('round-result')
+    expect(sB2.phase).toBe('round-result')
+    expect(sB2.players.pB.solveRank).toBe(2)
+    expect(sB2.players.pB.roundScore).toBe(200)
+    expect(sB2.players.pC.roundScore).toBe(0)
   })
 
-  it('guards rejected tournament match start, clears pending on forceMatchWinner, and scopes tournament solveRank per match', () => {
+  it('non-1vN modes (group, duel1v1, tournament) decide by fewest turns and trigger DRAW rematch on same-turn tie', () => {
+    // Case A: Same-turn tie in group mode -> DRAW (no winner points!)
     const vault = createEmptyHostVault()
+    const lobby = makeLobbyRoom('group', {
+      host: makePlayer('host', '방장'),
+      p2: makePlayer('p2', '친구'),
+    })
+    const t1 = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
+
+    // Host solves first in Turn 1 -> MUST wait for p2's Turn 1 submission!
+    const afterHost = handleGuessTransition(t1, vault, {
+      playerId: 'host',
+      roundId: t1.roundId,
+      reqId: 'h1',
+      tokens: PUZZLE_A.tokens,
+      submittedTurn: 1,
+      now: 11000,
+    })
+    expect(afterHost.phase).toBe('playing')
+    expect(afterHost.players.host.solvedTurn).toBe(1)
+
+    // p2 ALSO solves in Turn 1 (slower timestamp, same turn count!) -> DRAW!
+    const afterP2 = handleGuessTransition(afterHost, vault, {
+      playerId: 'p2',
+      roundId: t1.roundId,
+      reqId: 'p2-1',
+      tokens: PUZZLE_A.tokens,
+      submittedTurn: 1,
+      now: 25000,
+    })
+    expect(afterP2.phase).toBe('round-result')
+    expect(afterP2.roundOutcome).toBe('draw')
+    expect(afterP2.roundWinnerIds).toEqual(['host', 'p2'])
+    expect(afterP2.players.host.roundScore).toBe(0)
+    expect(afterP2.players.p2.roundScore).toBe(0)
+
+    // Case B: Tournament same-turn tie keeps activeMatchId open for rematch; solo-turn solver wins bracket!
+    const tVault = createEmptyHostVault()
     const bracket = generateTournamentBracket([
       { id: 'seed-1', name: '1반', team: '' },
       { id: 'seed-2', name: '2반', team: '' },
-      { id: 'seed-3', name: '3반', team: '' },
-      { id: 'seed-4', name: '4반', team: '' },
     ])
-    const players: Record<string, PlayerProgress> = {
+    const tPlayers: Record<string, PlayerProgress> = {
       host: makePlayer('host', '교사', { role: 'host' }),
       'seed-1': makePlayer('seed-1', '1반', { isSeedSlot: true, assignedPlayerId: 'u1', connected: false }),
       'seed-2': makePlayer('seed-2', '2반', { isSeedSlot: true, assignedPlayerId: 'u2', connected: false }),
-      'seed-3': makePlayer('seed-3', '3반', { isSeedSlot: true, assignedPlayerId: 'u3', connected: false }),
-      'seed-4': makePlayer('seed-4', '4반', { isSeedSlot: true, assignedPlayerId: 'u4', connected: false }),
       u1: makePlayer('u1', '선수1'),
       u2: makePlayer('u2', '선수2'),
-      u3: makePlayer('u3', '선수3'),
-      u4: makePlayer('u4', '선수4'),
     }
-    const lobby: RoomState = { ...makeLobbyRoom('tournament', players), bracket }
-    const [m1, m2] = bracket.matches.filter((m) => m.status === 'ready')
-
-    // Start Match 1
-    const sM1 = startTournamentMatchTransition(lobby, vault, m1.id, PUZZLE_A, 10000)
-    expect(sM1.bracket?.activeMatchId).toBe(m1.id)
-    expect(vault.secretPuzzle?.id).toBe(PUZZLE_A.id)
-
-    // u1 submits pending guess
-    const sPending = handleGuessTransition(sM1, vault, {
+    const tLobby: RoomState = { ...makeLobbyRoom('tournament', tPlayers), bracket }
+    const match = bracket.matches[0]
+    const mStart = startTournamentMatchTransition(tLobby, tVault, match.id, PUZZLE_A, 10000)
+    const mU1 = handleGuessTransition(mStart, tVault, {
       playerId: 'u1',
-      roundId: sM1.roundId,
-      reqId: 'm1-u1',
-      tokens: WRONG_GUESS,
+      roundId: mStart.roundId,
+      reqId: 'tm1',
+      tokens: PUZZLE_A.tokens,
       submittedTurn: 1,
       now: 11000,
     })
-    expect(Object.keys(vault.pendingTurnGuesses)).toEqual(['u1'])
+    const mDraw = handleGuessTransition(mU1, tVault, {
+      playerId: 'u2',
+      roundId: mStart.roundId,
+      reqId: 'tm2',
+      tokens: PUZZLE_A.tokens,
+      submittedTurn: 1,
+      now: 12000,
+    })
+    expect(mDraw.phase).toBe('round-result')
+    expect(mDraw.roundOutcome).toBe('draw')
+    expect(mDraw.bracket?.activeMatchId).toBe(match.id) // stays open for rematch!
 
-    // Rejected start of Match 2 while Match 1 is active MUST NOT overwrite secretPuzzle or pending guesses!
-    const rejected = startTournamentMatchTransition(sPending, vault, m2.id, PUZZLE_B, 12000)
-    expect(rejected).toBe(sPending)
-    expect(vault.secretPuzzle?.id).toBe(PUZZLE_A.id)
-    expect(Object.keys(vault.pendingTurnGuesses)).toEqual(['u1'])
-
-    // Manual forceMatchWinner clears pendingTurnGuesses cleanly
-    const forced = forceMatchWinnerTransition(sPending, vault, m1.id, m1.playerAId!)
-    expect(Object.keys(vault.pendingTurnGuesses)).toHaveLength(0)
-    expect(forced.bracket?.activeMatchId).toBeNull()
-
-    // Mark u1 as having solved earlier, then start Match 2 -> u3 solving must get solveRank = 1 (not 2!)
-    const withPrevSolved: RoomState = {
-      ...forced,
-      players: { ...forced.players, u1: { ...forced.players.u1, solvedAt: 11500, solveRank: 1 } },
-    }
-    const sM2 = startTournamentMatchTransition(withPrevSolved, vault, m2.id, PUZZLE_B, 20000)
-    const afterU3 = handleGuessTransition(sM2, vault, {
-      playerId: 'u3',
-      roundId: sM2.roundId,
-      reqId: 'm2-u3',
+    // Rematch -> u1 solves Turn 1, u2 misses Turn 1 -> u1 wins and tournament finishes!
+    const mRe = rematchTournamentMatchTransition(mDraw, tVault, match.id, PUZZLE_B, 20000)
+    const rU1 = handleGuessTransition(mRe, tVault, {
+      playerId: 'u1',
+      roundId: mRe.roundId,
+      reqId: 're1',
       tokens: PUZZLE_B.tokens,
       submittedTurn: 1,
       now: 21000,
     })
-    const afterU4 = handleGuessTransition(afterU3, vault, {
-      playerId: 'u4',
-      roundId: sM2.roundId,
-      reqId: 'm2-u4',
+    const rU2 = handleGuessTransition(rU1, tVault, {
+      playerId: 'u2',
+      roundId: mRe.roundId,
+      reqId: 're2',
       tokens: WRONG_GUESS,
       submittedTurn: 1,
       now: 22000,
     })
-    expect(afterU4.phase).toBe('round-result')
-    expect(afterU4.players.u3.solveRank).toBe(1)
-    expect(afterU4.bracket?.activeMatchId).toBeNull()
-
-    // Rematch guard: cannot rematch an unstarted pending match
-    const finalMatch = afterU4.bracket!.matches.find((m) => m.round === 1)!
-    const afterRematchValid = rematchTournamentMatchTransition(afterU4, vault, m2.id, PUZZLE_A, 30000)
-    expect(afterRematchValid.bracket?.activeMatchId).toBe(m2.id)
-    const rejectedRematch = rematchTournamentMatchTransition(afterRematchValid, vault, finalMatch.id, PUZZLE_B, 31000)
-    expect(rejectedRematch).toBe(afterRematchValid)
-    expect(vault.secretPuzzle?.id).toBe(PUZZLE_A.id)
+    expect(rU2.phase).toBe('finished')
+    expect(rU2.roundOutcome).toBe('win')
+    expect(rU2.bracket?.championId).toBe('seed-1')
   })
 
-  it('locks 1:1 duel crafting to 2 connected players and enforces unified deadline now >= endsAt', () => {
+  it('fixes 1:1 duel crafting stuck bug when mobile presence flickers offline between two crafts', () => {
     const vault = createEmptyHostVault()
     const lobby = makeLobbyRoom('duel1v1', {
-      host: makePlayer('host', '방장'),
-      p2: makePlayer('p2', '상대1'),
-      p3: makePlayer('p3', '제3자'),
+      host: makePlayer('host', '김드위치'),
+      p2: makePlayer('p2', '고땡라'),
+      p3: makePlayer('p3', '관전자'),
     })
     const crafting = startDuelCraftingTransition(lobby, vault)
-    expect(crafting.phase).toBe('crafting')
     expect(crafting.activeParticipantIds).toEqual(['host', 'p2'])
 
-    // 3rd player's craft is rejected
-    const afterP3 = handleCraftTransition(crafting, vault, {
-      playerId: 'p3',
-      tokens: CLASSIC_9.tokens,
-      mode: 'classic',
-      subject: 'all',
-    })
-    expect(afterP3).toBe(crafting)
+    // 3rd player rejected
+    expect(
+      handleCraftTransition(crafting, vault, {
+        playerId: 'p3',
+        tokens: PUZZLE_A.tokens,
+        mode: 'classic',
+        subject: 'all',
+      }),
+    ).toBe(crafting)
 
-    // Both locked players craft -> playing starts with exact 2 participants
+    // Player 1 crafts
     const c1 = handleCraftTransition(crafting, vault, {
       playerId: 'host',
       tokens: PUZZLE_A.tokens,
       mode: 'classic',
       subject: 'all',
-      now: 50000,
+      now: 30000,
     })
-    const playing = handleCraftTransition(c1, vault, {
+    expect(c1.phase).toBe('crafting')
+
+    // Mobile Safari briefly disconnects Player 1 before Player 2 submits craft!
+    const c1Flicker = handlePresenceTransition(c1, vault, {
+      host: { online: false, ts: 31000 },
+    })
+
+    // Player 2 crafts -> MUST transition to playing immediately (no permanent stuck screen!)
+    const playing = handleCraftTransition(c1Flicker, vault, {
       playerId: 'p2',
       tokens: PUZZLE_B.tokens,
       mode: 'classic',
       subject: 'all',
-      now: 51000,
+      now: 32000,
     })
     expect(playing.phase).toBe('playing')
-    expect(playing.activeParticipantIds).toEqual(['host', 'p2'])
+    expect(playing.turn).toBe(1)
     expect(playing.turnTargetIds).toEqual(['host', 'p2'])
+  })
 
-    // At exact deadline now === endsAt, guess is rejected and round closes cleanly
-    const atDeadline = handleGuessTransition(playing, vault, {
+  it('handles explicit leave_room cleanly and preserves tournament vault guards on rejected starts', () => {
+    const vault = createEmptyHostVault()
+    const lobby = makeLobbyRoom('group', {
+      host: makePlayer('host', '방장'),
+      p2: makePlayer('p2', '친구'),
+    })
+    const playing = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
+    const afterHost = handleGuessTransition(playing, vault, {
       playerId: 'host',
       roundId: playing.roundId,
-      reqId: 'late-exact',
+      reqId: 'h1',
       tokens: WRONG_GUESS,
       submittedTurn: 1,
-      now: playing.endsAt!,
+      now: 11000,
     })
-    expect(atDeadline.phase).toBe('round-result')
-    expect(vault.hostFullRows['host']).toBeUndefined()
+    // p2 explicitly clicks Leave Room -> Turn 1 closes cleanly and advances to Turn 2
+    const afterLeave = handleLeaveTransition(afterHost, vault, 'p2', 12000)
+    expect(afterLeave.players.p2.left).toBe(true)
+    expect(afterLeave.turn).toBe(2)
+
+    // Tournament rejected start guard & forceMatchWinner
+    const tVault = createEmptyHostVault()
+    const bracket = generateTournamentBracket([
+      { id: 'seed-1', name: '1반' },
+      { id: 'seed-2', name: '2반' },
+      { id: 'seed-3', name: '3반' },
+      { id: 'seed-4', name: '4반' },
+    ])
+    const tLobby: RoomState = {
+      ...makeLobbyRoom('tournament', {
+        host: makePlayer('host', '교사', { role: 'host' }),
+        'seed-1': makePlayer('seed-1', '1반', { isSeedSlot: true, assignedPlayerId: 'u1', connected: false }),
+        'seed-2': makePlayer('seed-2', '2반', { isSeedSlot: true, assignedPlayerId: 'u2', connected: false }),
+        'seed-3': makePlayer('seed-3', '3반', { isSeedSlot: true, assignedPlayerId: 'u3', connected: false }),
+        'seed-4': makePlayer('seed-4', '4반', { isSeedSlot: true, assignedPlayerId: 'u4', connected: false }),
+        u1: makePlayer('u1', '선수1'),
+        u2: makePlayer('u2', '선수2'),
+        u3: makePlayer('u3', '선수3'),
+        u4: makePlayer('u4', '선수4'),
+      }),
+      bracket,
+    }
+    const [m1, m2] = bracket.matches.filter((m) => m.status === 'ready')
+    const s1 = startTournamentMatchTransition(tLobby, tVault, m1.id, PUZZLE_A, 10000)
+    expect(startTournamentMatchTransition(s1, tVault, m2.id, PUZZLE_B, 11000)).toBe(s1)
+    expect(tVault.secretPuzzle?.id).toBe(PUZZLE_A.id)
+
+    const forced = forceMatchWinnerTransition(s1, tVault, m1.id, m1.playerAId!)
+    expect(forced.bracket?.activeMatchId).toBeNull()
+    expect(forced.roundOutcome).toBe('win')
+  })
+
+  it('prevents 1 vs N late joiners from inverting rank scores and preserves rank-1 winner if they leave', () => {
+    const vault = createEmptyHostVault()
+    const lobby = makeLobbyRoom('classroom', {
+      host: makePlayer('host', '교사', { role: 'host' }),
+      pA: makePlayer('pA', '학생A'),
+      pB: makePlayer('pB', '학생B'),
+      pC: makePlayer('pC', '학생C'),
+    })
+    const t1 = startRoundTransition(lobby, vault, PUZZLE_A, 10000)
+    expect(t1.roundParticipantCount).toBe(3)
+
+    // A solves 1st -> 300점
+    const afterA = handleGuessTransition(t1, vault, {
+      playerId: 'pA',
+      roundId: t1.roundId,
+      reqId: 'a1',
+      tokens: PUZZLE_A.tokens,
+      submittedTurn: 1,
+      now: 11000,
+    })
+    expect(afterA.players.pA.roundScore).toBe(300)
+
+    // Late joiners D and E enter mid-round -> activeParticipantIds grows to 5, but roundParticipantCount stays locked at 3!
+    const withLate: RoomState = {
+      ...afterA,
+      players: {
+        ...afterA.players,
+        pD: makePlayer('pD', '늦참D'),
+        pE: makePlayer('pE', '늦참E'),
+      },
+      activeParticipantIds: [...afterA.activeParticipantIds, 'pD', 'pE'],
+    }
+    const afterB = handleGuessTransition(withLate, vault, {
+      playerId: 'pB',
+      roundId: t1.roundId,
+      reqId: 'b1',
+      tokens: PUZZLE_A.tokens,
+      submittedTurn: 1,
+      now: 12000,
+    })
+    // 2nd place MUST score strictly less than 1st place (200 < 300, never 400!)
+    expect(afterB.players.pB.roundScore).toBe(200)
+    expect(afterB.players.pB.roundScore).toBeLessThan(afterB.players.pA.roundScore)
+
+    // If A explicitly leaves after solving, and C/D leave leaving 1 unsolved, rank-1 winner is still preserved as ['pA']!
+    const aLeft = handleLeaveTransition(afterB, vault, 'pA', 13000)
+    const cLeft = handleLeaveTransition(aLeft, vault, 'pC', 13100)
+    const dLeft = handleLeaveTransition(cLeft, vault, 'pD', 13200)
+    expect(dLeft.phase).toBe('round-result')
+    expect(dLeft.roundOutcome).toBe('win')
+    expect(dLeft.roundWinnerIds).toEqual(['pA'])
+  })
+
+  it('guards 1:1 crafting against duplicate overwrite, stale session IDs, explicit leave, and tournament self-match', () => {
+    const vault = createEmptyHostVault()
+    const lobby = makeLobbyRoom('duel1v1', {
+      host: makePlayer('host', '김드위치'),
+      p2: makePlayer('p2', '고땡라'),
+    })
+    const crafting = startDuelCraftingTransition(lobby, vault, 10000)
+
+    // Stale craftSessionId rejected
+    expect(
+      handleCraftTransition(crafting, vault, {
+        playerId: 'p2',
+        craftSessionId: 'craft-old-999',
+        tokens: PUZZLE_A.tokens,
+        mode: 'classic',
+        subject: 'all',
+      }),
+    ).toBe(crafting)
+
+    // First valid craft accepted; second craft from same player MUST NOT overwrite it!
+    const c1 = handleCraftTransition(crafting, vault, {
+      playerId: 'p2',
+      craftSessionId: crafting.roundId,
+      tokens: PUZZLE_A.tokens,
+      mode: 'classic',
+      subject: 'all',
+    })
+    expect(vault.secretDuelCrafts['p2']?.tokens).toEqual(PUZZLE_A.tokens)
+    const dupCraft = handleCraftTransition(c1, vault, {
+      playerId: 'p2',
+      craftSessionId: crafting.roundId,
+      tokens: PUZZLE_B.tokens,
+      mode: 'classic',
+      subject: 'all',
+    })
+    expect(dupCraft).toBe(c1)
+    expect(vault.secretDuelCrafts['p2']?.tokens).toEqual(PUZZLE_A.tokens)
+
+    // Explicit leave by p2 during crafting aborts back to lobby cleanly so host never plays solo!
+    const afterLeave = handleLeaveTransition(c1, vault, 'p2', 11000)
+    expect(afterLeave.phase).toBe('lobby')
+    expect(Object.keys(vault.secretDuelCrafts)).toHaveLength(0)
+
+    // Tournament self-match guard: same real player u1 assigned to both slots is rejected!
+    const tVault = createEmptyHostVault()
+    const bracket = generateTournamentBracket([
+      { id: 'seed-1', name: '1반' },
+      { id: 'seed-2', name: '2반' },
+    ])
+    const selfMatchRoom: RoomState = {
+      ...makeLobbyRoom('tournament', {
+        host: makePlayer('host', '교사', { role: 'host' }),
+        'seed-1': makePlayer('seed-1', '1반', { isSeedSlot: true, assignedPlayerId: 'u1', connected: false }),
+        'seed-2': makePlayer('seed-2', '2반', { isSeedSlot: true, assignedPlayerId: 'u1', connected: false }),
+        u1: makePlayer('u1', '선수1'),
+      }),
+      bracket,
+    }
+    expect(
+      startTournamentMatchTransition(selfMatchRoom, tVault, bracket.matches[0].id, PUZZLE_A, 20000),
+    ).toBe(selfMatchRoom)
+    expect(tVault.secretPuzzle).toBeNull()
   })
 })

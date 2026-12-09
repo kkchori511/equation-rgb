@@ -66,9 +66,11 @@ function lanRelayPlugin(): Plugin {
             if (!currentRoom) return
 
             let parsedType = ''
+            let parsedTargetId = ''
             try {
-              const parsed = JSON.parse(text) as { type?: string }
+              const parsed = JSON.parse(text) as { type?: string; targetId?: string }
               parsedType = typeof parsed?.type === 'string' ? parsed.type : ''
+              parsedTargetId = typeof parsed?.targetId === 'string' ? parsed.targetId : ''
             } catch {
               return
             }
@@ -81,8 +83,20 @@ function lanRelayPlugin(): Plugin {
                   other.send(text)
                 }
               }
+            } else if (parsedType === 'private_result' || parsedType === 'clock_pong') {
+              // Host-to-single-client private delivery (never broadcast to other participants!)
+              if (currentRoom.host !== ws || !parsedTargetId) return
+              for (const [other, info] of currentRoom.peers.entries()) {
+                if (
+                  other !== ws &&
+                  info.clientId === parsedTargetId &&
+                  other.readyState === WebSocket.OPEN
+                ) {
+                  other.send(text)
+                }
+              }
             } else {
-              // Route client actions (submit_guess, submit_craft, join_request, etc.) EXCLUSIVELY to host
+              // Route client actions (submit_guess, submit_craft, join_request, clock_ping, etc.) EXCLUSIVELY to host
               if (
                 currentRoom.host &&
                 currentRoom.host !== ws &&

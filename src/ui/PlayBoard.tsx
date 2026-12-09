@@ -35,6 +35,10 @@ interface PlayBoardProps {
   showHintButton?: boolean
   /** Optional authoritative per-turn deadline timestamp (ms) */
   endsAt?: number | null
+  /** Host-to-client clock offset in ms (hostNow - localNow) for synchronized countdown */
+  clockOffsetMs?: number
+  /** When true (multiplayer mid-turn), keep normal board + green row visible until round/turn ends */
+  deferRevealUntilRoundEnd?: boolean
   /** Revealed answer & explanation (shown once solved or round ends) */
   revealedAnswer?: RevealedAnswer | null
   /** Custom title/subtitle for reveal card (e.g. draw rematch or mode result) */
@@ -65,6 +69,8 @@ export function PlayBoard({
   disabled = false,
   showHintButton = true,
   endsAt = null,
+  clockOffsetMs = 0,
+  deferRevealUntilRoundEnd = false,
   revealedAnswer = null,
   revealTitle = null,
   revealSubtitle = null,
@@ -102,10 +108,11 @@ export function PlayBoard({
     setCursor(puzzle.tokenLength)
   }, [recoveredDraft, puzzle.tokenLength])
 
-  // Live student countdown clock when endsAt is provided
+  // Live student countdown clock synced immediately whenever endsAt changes
   useEffect(() => {
+    setNow(Date.now())
     if (!endsAt || disabled) return
-    const id = window.setInterval(() => setNow(Date.now()), 500)
+    const id = window.setInterval(() => setNow(Date.now()), 250)
     return () => window.clearInterval(id)
   }, [endsAt, disabled])
 
@@ -118,10 +125,10 @@ export function PlayBoard({
 
   const solvedRow = useMemo(() => rows.find((r) => r.isSolved), [rows])
   const isSolved = Boolean(solvedRow)
-  const remainingSec = endsAt ? Math.max(0, Math.ceil((endsAt - now) / 1000)) : null
-  const timedOut = remainingSec !== null && remainingSec <= 0
+  const remainingSec = endsAt ? Math.max(0, Math.ceil((endsAt - (now + clockOffsetMs)) / 1000)) : null
   const isWaitingTurn = Boolean(pendingTokens) || turnLocked
-  const locked = disabled || isSolved || timedOut || isWaitingTurn
+  // Host is authoritative for turn expiry; do not prematurely lock local input due to minor clock skew (P1-2)
+  const locked = disabled || isSolved || isWaitingTurn
 
   useEffect(() => {
     if (isSolved) playSolveFanfare()
@@ -267,7 +274,8 @@ export function PlayBoard({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [allowedTokens, handleBackspace, handleClear, handleSubmit, handleToken, locked, puzzle.mode, targetLen])
 
-  const showRevealCard = isSolved || Boolean(revealedAnswer && disabled)
+  const showRevealCard =
+    (isSolved && !deferRevealUntilRoundEnd) || Boolean(revealedAnswer && disabled)
   const effectiveTone = revealTone ?? (isSolved ? 'win' : 'neutral')
   const unitParts = puzzle.unit?.split(' / ') ?? []
 
@@ -421,7 +429,7 @@ export function PlayBoard({
               </div>
             ))}
 
-            {pendingTokens && !isSolved && !disabled && !timedOut && (
+            {pendingTokens && !isSolved && !disabled && (
               <div className="signal-row signal-row-pending" aria-label="제출 전송 중">
                 <div className="signal-row-cells">
                   {pendingTokens.map((tok, cIdx) => (
@@ -431,7 +439,7 @@ export function PlayBoard({
               </div>
             )}
 
-            {!isSolved && !disabled && !timedOut && !isWaitingTurn && (
+            {!isSolved && !disabled && !isWaitingTurn && (
               <div className={`signal-row signal-row-input ${shake ? 'shake' : ''}`}>
                 <div className="signal-row-cells">
                   {draft.map((tok, cIdx) => (

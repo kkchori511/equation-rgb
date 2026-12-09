@@ -57,8 +57,18 @@ function getFirebaseDb(): Database | null {
 export interface TransportMessage {
   type: string
   senderId: string
+  targetId?: string
   payload: unknown
   ts: number
+}
+
+export interface PrivateTurnResult {
+  roundId: string
+  turn: number
+  reqId: string
+  signals: import('../engine/types').SignalColor[]
+  isSolved: boolean
+  submittedAt: number
 }
 
 export interface RoomTransport {
@@ -66,16 +76,26 @@ export interface RoomTransport {
   readonly roomCode: string
   /** Publish authoritative host state (Firebase writes to /rooms/<code>/state; others broadcast) */
   publishState(state: unknown): void
-  /** Send an action/message to the room (Firebase pushes to /rooms/<code>/inbox) */
+  /** Send an action/message to the host (Firebase pushes to /rooms/<code>/inbox) */
   sendAction(type: string, payload: unknown): void
+  /** Host sends a private immediate grading result ONLY to the submitting player */
+  sendPrivateResult?(targetPlayerId: string, result: PrivateTurnResult): void
+  /** Host responds to a client clock_ping ONLY to that client */
+  sendClockPong?(targetPlayerId: string, payload: { t0: number; hostNow: number }): void
   /** Subscribe to authoritative state snapshots (for players & broadcaster) */
   onState(handler: (state: unknown) => void): () => void
   /** Subscribe to player actions (for host) */
   onAction(handler: (msg: TransportMessage) => void): () => void
+  /** Subscribe to private immediate grading results addressed to this client */
+  onPrivateResult?(handler: (result: PrivateTurnResult) => void): () => void
+  /** Subscribe to host clock_pong responses addressed to this client */
+  onClockPong?(handler: (payload: { t0: number; hostNow: number }) => void): () => void
   /** Subscribe to presence changes (online/offline map for host) */
   onPresence?(handler: (presence: Record<string, { online: boolean; ts: number }>) => void): () => void
   /** Check whether a room already exists before joining */
   roomExists?(): Promise<boolean>
+  /** Optional server-clock offset in ms (serverNow - localNow) */
+  getServerOffsetMs?(): number
   close(): void
 }
 
@@ -91,8 +111,18 @@ function createFirebaseTransport(
   const presenceAllRef = ref(db, `rooms/${code}/presence`)
   const myPresenceRef = ref(db, `rooms/${code}/presence/${senderId}`)
   const connectedRef = ref(db, '.info/connected')
+  const serverOffsetRef = ref(db, '.info/serverTimeOffset')
 
   const unsubs: Unsubscribe[] = []
+  let serverOffsetMs = 0
+
+  const offsetUnsub = onValue(serverOffsetRef, (snap) => {
+    const val = snap.val()
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      serverOffsetMs = val
+    }
+  })
+  unsubs.push(offsetUnsub)
 
   // Re-register presence + onDisconnect every time Firebase connects or reconnects
   const connUnsub = onValue(connectedRef, (snap) => {
@@ -104,8 +134,9 @@ function createFirebaseTransport(
   unsubs.push(connUnsub)
 
   if (isHost) {
-    // Clear stale inbox on room creation
+    // Clear stale inbox and stale private results on room creation
     void remove(inboxRef)
+    void remove(ref(db, `rooms/${code}/privateResults`))
   }
 
   return {
@@ -117,6 +148,12 @@ function createFirebaseTransport(
     sendAction(type, payload) {
       const msg: TransportMessage = { type, senderId, payload, ts: Date.now() }
       void push(inboxRef, stripUndefinedDeep(msg))
+    },
+    sendPrivateResult(targetPlayerId, result) {
+      void set(
+        ref(db, `rooms/${code}/privateResults/${targetPlayerId}`),
+        stripUndefinedDeep(result),
+      )
     },
     onState(handler) {
       const unsub = onValue(stateRef, (snap) => {
@@ -139,6 +176,17 @@ function createFirebaseTransport(
       unsubs.push(unsub)
       return unsub
     },
+    onPrivateResult(handler) {
+      const myPrivateRef = ref(db, `rooms/${code}/privateResults/${senderId}`)
+      const unsub = onValue(myPrivateRef, (snap) => {
+        const val = snap.val() as PrivateTurnResult | null
+        if (val && val.reqId && Array.isArray(val.signals)) {
+          handler(val)
+        }
+      })
+      unsubs.push(unsub)
+      return unsub
+    },
     onPresence(handler) {
       const unsub = onValue(presenceAllRef, (snap) => {
         const val = (snap.val() as Record<string, { online: boolean; ts: number }> | null) ?? {}
@@ -150,6 +198,9 @@ function createFirebaseTransport(
     async roomExists() {
       const snap = await get(stateRef)
       return snap.exists()
+    },
+    getServerOffsetMs() {
+      return serverOffsetMs
     },
     close() {
       for (const u of unsubs) u()
@@ -168,6 +219,8 @@ function createLocalBroadcastTransport(
   const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`equation-rgb:${code}`) : null
   const stateListeners = new Set<(state: unknown) => void>()
   const actionListeners = new Set<(msg: TransportMessage) => void>()
+  const privateResultListeners = new Set<(result: PrivateTurnResult) => void>()
+  const clockPongListeners = new Set<(payload: { t0: number; hostNow: number }) => void>()
   const presenceListeners = new Set<(presence: Record<string, { online: boolean; ts: number }>) => void>()
   const presenceMap: Record<string, { online: boolean; ts: number }> = {
     [senderId]: { online: true, ts: Date.now() },
@@ -196,6 +249,14 @@ function createLocalBroadcastTransport(
       if (!msg || msg.senderId === senderId) return
       if (msg.type === 'state_sync') {
         for (const fn of stateListeners) fn(msg.payload)
+      } else if (msg.type === 'private_result') {
+        if (msg.targetId === senderId && msg.payload) {
+          for (const fn of privateResultListeners) fn(msg.payload as PrivateTurnResult)
+        }
+      } else if (msg.type === 'clock_pong') {
+        if (msg.targetId === senderId && msg.payload) {
+          for (const fn of clockPongListeners) fn(msg.payload as { t0: number; hostNow: number })
+        }
       } else if (msg.type === 'peer_presence') {
         const online = Boolean((msg.payload as { online?: boolean } | null)?.online)
         presenceMap[msg.senderId] = { online, ts: msg.ts }
@@ -222,6 +283,24 @@ function createLocalBroadcastTransport(
     sendAction(type, payload) {
       bc?.postMessage({ type, senderId, payload, ts: Date.now() } satisfies TransportMessage)
     },
+    sendPrivateResult(targetPlayerId, result) {
+      bc?.postMessage({
+        type: 'private_result',
+        senderId,
+        targetId: targetPlayerId,
+        payload: result,
+        ts: Date.now(),
+      } satisfies TransportMessage)
+    },
+    sendClockPong(targetPlayerId, payload) {
+      bc?.postMessage({
+        type: 'clock_pong',
+        senderId,
+        targetId: targetPlayerId,
+        payload,
+        ts: Date.now(),
+      } satisfies TransportMessage)
+    },
     onState(handler) {
       stateListeners.add(handler)
       return () => stateListeners.delete(handler)
@@ -229,6 +308,14 @@ function createLocalBroadcastTransport(
     onAction(handler) {
       actionListeners.add(handler)
       return () => actionListeners.delete(handler)
+    },
+    onPrivateResult(handler) {
+      privateResultListeners.add(handler)
+      return () => privateResultListeners.delete(handler)
+    },
+    onClockPong(handler) {
+      clockPongListeners.add(handler)
+      return () => clockPongListeners.delete(handler)
     },
     onPresence(handler) {
       presenceListeners.add(handler)
@@ -246,6 +333,8 @@ function createLocalBroadcastTransport(
       } satisfies TransportMessage)
       stateListeners.clear()
       actionListeners.clear()
+      privateResultListeners.clear()
+      clockPongListeners.clear()
       presenceListeners.clear()
       bc?.close()
     },
@@ -291,6 +380,8 @@ async function tryLanWebSocketTransport(
 
     const stateListeners = new Set<(state: unknown) => void>()
     const actionListeners = new Set<(msg: TransportMessage) => void>()
+    const privateResultListeners = new Set<(result: PrivateTurnResult) => void>()
+    const clockPongListeners = new Set<(payload: { t0: number; hostNow: number }) => void>()
     const presenceListeners = new Set<(presence: Record<string, { online: boolean; ts: number }>) => void>()
     let latestPresence: Record<string, { online: boolean; ts: number }> | null = null
 
@@ -304,6 +395,14 @@ async function tryLanWebSocketTransport(
           if (!msg || msg.senderId === senderId) return
           if (msg.type === 'state_sync') {
             for (const fn of stateListeners) fn(msg.payload)
+          } else if (msg.type === 'private_result') {
+            if (msg.targetId === senderId && msg.payload) {
+              for (const fn of privateResultListeners) fn(msg.payload as PrivateTurnResult)
+            }
+          } else if (msg.type === 'clock_pong') {
+            if (msg.targetId === senderId && msg.payload) {
+              for (const fn of clockPongListeners) fn(msg.payload as { t0: number; hostNow: number })
+            }
           } else if (msg.type === 'presence_sync') {
             const pMap = (msg.payload as Record<string, { online: boolean; ts: number }> | null) ?? {}
             latestPresence = pMap
@@ -328,6 +427,32 @@ async function tryLanWebSocketTransport(
             ws.send(JSON.stringify({ type, senderId, payload, ts: Date.now() }))
           }
         },
+        sendPrivateResult(targetPlayerId, result) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'private_result',
+                senderId,
+                targetId: targetPlayerId,
+                payload: result,
+                ts: Date.now(),
+              }),
+            )
+          }
+        },
+        sendClockPong(targetPlayerId, payload) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'clock_pong',
+                senderId,
+                targetId: targetPlayerId,
+                payload,
+                ts: Date.now(),
+              }),
+            )
+          }
+        },
         onState(handler) {
           stateListeners.add(handler)
           return () => stateListeners.delete(handler)
@@ -335,6 +460,14 @@ async function tryLanWebSocketTransport(
         onAction(handler) {
           actionListeners.add(handler)
           return () => actionListeners.delete(handler)
+        },
+        onPrivateResult(handler) {
+          privateResultListeners.add(handler)
+          return () => privateResultListeners.delete(handler)
+        },
+        onClockPong(handler) {
+          clockPongListeners.add(handler)
+          return () => clockPongListeners.delete(handler)
         },
         onPresence(handler) {
           presenceListeners.add(handler)
@@ -344,6 +477,8 @@ async function tryLanWebSocketTransport(
         close() {
           stateListeners.clear()
           actionListeners.clear()
+          privateResultListeners.clear()
+          clockPongListeners.clear()
           presenceListeners.clear()
           try {
             ws.close()

@@ -12,6 +12,7 @@ import { VictoryFireworks } from './VictoryFireworks'
 interface BroadcasterViewProps {
   room: RoomState
   isHost: boolean
+  clockOffsetMs?: number
   onToggleReveal?: () => void
   onStartNextRound?: () => void
   onForceRevealTurn?: () => void
@@ -32,6 +33,7 @@ function formatClock(sec: number): string {
 export function BroadcasterView({
   room,
   isHost,
+  clockOffsetMs = 0,
   onToggleReveal,
   onStartNextRound,
   onForceRevealTurn,
@@ -46,16 +48,17 @@ export function BroadcasterView({
   const [dismissedVictoryKey, setDismissedVictoryKey] = useState<string | null>(null)
 
   useEffect(() => {
+    setNow(Date.now())
     if (room.phase !== 'playing') return
-    const id = window.setInterval(() => setNow(Date.now()), 500)
+    const id = window.setInterval(() => setNow(Date.now()), 250)
     return () => window.clearInterval(id)
-  }, [room.phase])
+  }, [room.phase, room.endsAt])
 
   const remainingSec = useMemo(() => {
     if (room.settings.timeLimitSec <= 0) return null
     if (!room.endsAt || room.phase !== 'playing') return room.settings.timeLimitSec
-    return Math.max(0, Math.ceil((room.endsAt - now) / 1000))
-  }, [now, room.endsAt, room.phase, room.settings.timeLimitSec])
+    return Math.max(0, Math.ceil((room.endsAt - (now + clockOffsetMs)) / 1000))
+  }, [clockOffsetMs, now, room.endsAt, room.phase, room.settings.timeLimitSec])
 
   const playerList = useMemo(
     () =>
@@ -71,8 +74,13 @@ export function BroadcasterView({
   )
 
   const solvedCount = useMemo(
-    () => playerList.filter((p) => p.solvedAt !== null).length,
-    [playerList],
+    () =>
+      playerList.filter(
+        (p) =>
+          p.solvedAt !== null &&
+          !(room.phase === 'playing' && p.solvedTurn === room.turn),
+      ).length,
+    [playerList, room.phase, room.turn],
   )
 
   const classStandings = useMemo(() => aggregateClassStandings(playerList), [playerList])
@@ -83,10 +91,21 @@ export function BroadcasterView({
   }, [room.bracket])
 
   const renderPlayerCard = (p: PlayerProgress, isArena = false, overrideLabel?: string) => {
+    // Do NOT leak a player's solve status before the current simultaneous turn finishes!
+    const hideCurrentTurnSolve = room.phase === 'playing' && p.solvedTurn === room.turn
+    const showSolvedPublicly = Boolean(p.solvedAt && !hideCurrentTurnSolve)
     const medal =
-      p.solveRank === 1 ? '🥇' : p.solveRank === 2 ? '🥈' : p.solveRank === 3 ? '🥉' : null
+      showSolvedPublicly && p.solveRank === 1
+        ? '🥇'
+        : showSolvedPublicly && p.solveRank === 2
+          ? '🥈'
+          : showSolvedPublicly && p.solveRank === 3
+            ? '🥉'
+            : null
     const sliceCount = isArena || !summaryMode ? 6 : 2
-    const visibleRows = p.rows.slice(-sliceCount)
+    const visibleRows = p.rows
+      .filter((r) => !(room.phase === 'playing' && r.turn === room.turn))
+      .slice(-sliceCount)
     const tokenLen =
       room.format === 'duel1v1'
         ? (room.duelPublicPuzzles[p.playerId]?.tokenLength ?? room.publicPuzzle?.tokenLength ?? 9)
@@ -95,7 +114,7 @@ export function BroadcasterView({
     return (
       <div
         key={p.playerId}
-        className={`bc-player-card ${p.solvedAt ? 'bc-solved' : ''} ${!p.connected && !p.isSeedSlot ? 'bc-offline' : ''} ${isArena ? 'bc-arena-card' : ''}`}
+        className={`bc-player-card ${showSolvedPublicly ? 'bc-solved' : ''} ${!p.connected && !p.isSeedSlot ? 'bc-offline' : ''} ${isArena ? 'bc-arena-card' : ''}`}
       >
         <div className="bc-player-head">
           <div className="bc-player-id">
@@ -105,12 +124,12 @@ export function BroadcasterView({
           </div>
           <div className="bc-player-stats">
             {medal && <span className="bc-medal">{medal}</span>}
-            {p.solvedAt ? (
+            {showSolvedPublicly ? (
               <span className="bc-solved-pill">{p.rows.length}회 만에 정답 (+{p.roundScore}점)</span>
             ) : room.phase === 'playing' && room.turnSubmittedIds.includes(p.playerId) ? (
-              <span className="bc-submitted-pill">{room.turn}회차 제출 완료</span>
+              <span className="bc-submitted-pill">{room.turn}턴 제출 완료</span>
             ) : (
-              <span className="bc-try-pill">{p.rows.length}회 시도</span>
+              <span className="bc-try-pill">{visibleRows.length}회 시도</span>
             )}
             <span className="bc-score-pill">{p.totalScore.toLocaleString()}점</span>
           </div>
@@ -328,6 +347,13 @@ export function BroadcasterView({
             )}
         </div>
       </div>
+
+      {/* Per-turn timeout rollover notice on broadcaster screen (P2-1) */}
+      {room.phase === 'playing' && room.lastTurnClosedByTimeout && (
+        <div className="status-banner" role="status">
+          이전 턴 시간이 종료되어 <strong>{room.turn}턴</strong>이 시작되었습니다.
+        </div>
+      )}
 
       {/* Round Result / Answer Reveal Banner — supports single shared answer AND 1:1 dual answers */}
       {(room.phase === 'round-result' || room.phase === 'finished') &&

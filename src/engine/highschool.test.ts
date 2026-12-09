@@ -132,6 +132,13 @@ describe('2022 curriculum high school math engine', () => {
     expect(
       validateHighSchoolSyntax(['{', '(', '1', '}', ')', '=', '{', '1', '}'], 'common-2').valid,
     ).toBe(false)
+    // Pure-numeric false constant equations must be rejected (v1.4.0 P1-5)
+    expect(
+      validateHighSchoolSyntax(['1', '+', '2', '+', '3', '=', '1', '2', '3'], 'common-2').valid,
+    ).toBe(false)
+    expect(
+      validateHighSchoolSyntax(['1', '2', '+', '3', '4', '=', '4', '6', '+'], 'common-2').valid,
+    ).toBe(false)
   })
 
   it('supports all-subject random mode covering multiple subjects', () => {

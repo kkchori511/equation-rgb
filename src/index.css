@@ -3404,3 +3404,83 @@ button:disabled {
     height: clamp(28px, 7.5vw, 36px);
   }
 }
+
+/* ---------- Classic Live Validation & Opponent Recent Turn Answer ---------- */
+
+.classic-live-check {
+  padding: 9px 13px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+}
+
+.classic-live-check.valid {
+  border-color: #22c55e;
+  background: #ecfdf3;
+  color: #166534;
+}
+
+.classic-live-check.invalid {
+  border-color: #f43f5e;
+  background: #fff1f2;
+  color: #be123c;
+}
+
+.opponent-recent-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.opponent-recent-item {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1.5px solid #dbe5f4;
+  border-radius: 14px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.opponent-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.opponent-recent-head strong {
+  color: #1e293b;
+  font-weight: 800;
+}
+
+.opponent-recent-head span {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.opponent-recent-tiles {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 9), minmax(0, 1fr));
+  gap: clamp(2px, 0.7vw, 5px);
+  width: 100%;
+}
+
+.opponent-recent-tiles .sig-tile {
+  width: 100%;
+  height: clamp(26px, 7vw, 34px);
+  font-size: clamp(11px, 3vw, 14px);
+}
+
+.opponent-recent-empty {
+  font-size: 12px;
+  color: #64748b;
+  text-align: center;
+  padding: 4px 0;
+}

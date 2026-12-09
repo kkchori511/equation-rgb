@@ -136,6 +136,7 @@ export function normalizeRoomState(raw: Partial<RoomState>): RoomState {
     turnSubmittedIds,
     roundParticipantCount: raw.roundParticipantCount ?? 0,
     consecutiveEmptyTurns: raw.consecutiveEmptyTurns ?? 0,
+    lastTurnClosedByTimeout: Boolean(raw.lastTurnClosedByTimeout),
     roundOutcome: raw.roundOutcome ?? null,
     roundWinnerIds,
     settings: raw.settings ?? {

@@ -69,6 +69,13 @@ describe('classic equation evaluator & validator', () => {
     expect(validateClassicEquation([...'6×7−12=30']).valid).toBe(true)
     expect(validateClassicEquation([...'7×6=21×2']).valid).toBe(false) // 8 chars
     expect(validateClassicEquation([...'12×3=18×2']).valid).toBe(true) // 9 chars
+    // Exact rational valueLabel and distinct exponent-range message (v1.4.0 P2-5)
+    const fracCheck = validateClassicEquation([...'1÷3=2÷6+0'])
+    expect(fracCheck.valid).toBe(true)
+    expect(fracCheck.valueLabel).toBe('1/3')
+    const expCheck = validateClassicEquation([...'2^13=2^13'])
+    expect(expCheck.valid).toBe(false)
+    expect(expCheck.reason).toContain('0~12')
   })
 
   it('validates every equation in FALLBACK_CLASSIC_EQUATIONS', () => {

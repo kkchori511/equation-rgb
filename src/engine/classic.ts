@@ -112,15 +112,20 @@ function lexSide(chars: readonly string[]): LexToken[] | null {
   return tokens
 }
 
-/**
- * Evaluate a single expression side with exact rational arithmetic:
- * Precedence: ^ (right-associative) > × ÷ (left-associative) > + − (left-associative)
- */
-export function evaluateClassicExpression(chars: readonly string[]): Rational | null {
+function formatRational(r: Rational): string {
+  return r.d === 1n ? r.n.toString() : `${r.n.toString()}/${r.d.toString()}`
+}
+
+type EvalFailureReason = 'exponent_range' | 'div_zero' | 'syntax'
+
+function evaluateClassicExpressionDetailed(
+  chars: readonly string[],
+): { value: Rational } | { error: EvalFailureReason } {
   const tokens = lexSide(chars)
-  if (!tokens) return null
+  if (!tokens) return { error: 'syntax' }
 
   let pos = 0
+  let failure: EvalFailureReason = 'syntax'
 
   function parseAddSub(): Rational | null {
     let left = parseMulDiv()
@@ -143,6 +148,10 @@ export function evaluateClassicExpression(chars: readonly string[]): Rational | 
       pos++
       const right = parsePow()
       if (!right) return null
+      if (op === '÷' && right.n === 0n) {
+        failure = 'div_zero'
+        return null
+      }
       left = op === '×' ? mulRat(left, right) : divRat(left, right)
       if (!left) return null
     }
@@ -154,10 +163,14 @@ export function evaluateClassicExpression(chars: readonly string[]): Rational | 
     if (!base) return null
     if (pos < tokens!.length && tokens![pos].value === '^') {
       pos++
-      // Right-associative: 2^3^2 = 2^(3^2)
       const exp = parsePow()
       if (!exp) return null
-      return powRat(base, exp)
+      const res = powRat(base, exp)
+      if (!res) {
+        failure = 'exponent_range'
+        return null
+      }
+      return res
     }
     return base
   }
@@ -170,8 +183,17 @@ export function evaluateClassicExpression(chars: readonly string[]): Rational | 
   }
 
   const res = parseAddSub()
-  if (!res || pos !== tokens.length) return null
-  return res
+  if (!res || pos !== tokens.length) return { error: failure }
+  return { value: res }
+}
+
+/**
+ * Evaluate a single expression side with exact rational arithmetic:
+ * Precedence: ^ (right-associative) > × ÷ (left-associative) > + − (left-associative)
+ */
+export function evaluateClassicExpression(chars: readonly string[]): Rational | null {
+  const out = evaluateClassicExpressionDetailed(chars)
+  return 'value' in out ? out.value : null
 }
 
 /**
@@ -180,6 +202,7 @@ export function evaluateClassicExpression(chars: readonly string[]): Rational | 
 export function validateClassicEquation(tokens: readonly string[]): {
   valid: boolean
   value?: number
+  valueLabel?: string
   reason?: string
 } {
   if (tokens.length !== CLASSIC_LENGTH) {
@@ -204,10 +227,20 @@ export function validateClassicEquation(tokens: readonly string[]): {
 
   let targetVal: Rational | null = null
   for (const side of sides) {
-    const val = evaluateClassicExpression(side)
-    if (!val) {
-      return { valid: false, reason: '문법이 올바르지 않거나 0으로 나누는 식입니다.' }
+    const evalOut = evaluateClassicExpressionDetailed(side)
+    if ('error' in evalOut) {
+      if (evalOut.error === 'exponent_range') {
+        return {
+          valid: false,
+          reason: '거듭제곱의 지수는 0~12 사이의 정수만 사용할 수 있습니다(0^0 및 과도한 거듭제곱 제외).',
+        }
+      }
+      if (evalOut.error === 'div_zero') {
+        return { valid: false, reason: '0으로 나눌 수 없습니다.' }
+      }
+      return { valid: false, reason: '수식 문법이 올바르지 않습니다.' }
     }
+    const val = evalOut.value
     if (!targetVal) {
       targetVal = val
     } else if (!eqRat(targetVal, val)) {
@@ -217,7 +250,8 @@ export function validateClassicEquation(tokens: readonly string[]): {
 
   const numericVal =
     targetVal && targetVal.d === 1n ? Number(targetVal.n) : targetVal ? Number(targetVal.n) / Number(targetVal.d) : undefined
-  return { valid: true, value: numericVal }
+  const valueLabel = targetVal ? formatRational(targetVal) : undefined
+  return { valid: true, value: numericVal, valueLabel }
 }
 
 function randInt(min: number, max: number, rng: () => number): number {

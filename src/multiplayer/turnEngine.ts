@@ -2,6 +2,7 @@ import { CLASSIC_ALL_TOKENS, validateClassicEquation } from '../engine/classic'
 import { getHighSchoolKeyGroups, validateHighSchoolSyntax } from '../engine/highschool'
 import { evaluateSignals, isAllGreen } from '../engine/signal'
 import type { GameMode, Puzzle, SignalColor, SubjectId } from '../engine/types'
+import type { PrivateTurnResult } from '../net/transport'
 import { calculateSequentialRankScore, completeTournamentMatch } from './tournament'
 import type {
   PlayerProgress,
@@ -23,7 +24,14 @@ export interface HostSecretVault {
   secretPuzzle: Puzzle | null
   secretDuelPuzzles: Record<string, Puzzle>
   secretDuelCrafts: Record<string, { tokens: string[]; mode: GameMode; subject: SubjectId }>
+  /** Committed scored rows from COMPLETED turns (safe to publish signals/status publicly) */
   hostFullRows: Record<string, HostFullRow[]>
+  /**
+   * Uncommitted scored rows from the CURRENT in-progress turn.
+   * NEVER exposed in public RoomState until the turn closes (P0 anti-leak guarantee);
+   * the submitting player immediately receives their own signals via PrivateTurnResult!
+   */
+  pendingTurnRows: Record<string, HostFullRow>
   processedReqIds: Set<string>
 }
 
@@ -33,6 +41,7 @@ export function createEmptyHostVault(): HostSecretVault {
     secretDuelPuzzles: {},
     secretDuelCrafts: {},
     hostFullRows: {},
+    pendingTurnRows: {},
     processedReqIds: new Set<string>(),
   }
 }
@@ -99,13 +108,11 @@ export function getActivePlayers(
 
 /** Compute the locked participant snapshot for a newly opened turn */
 export function computeTurnTargetIds(state: RoomState): string[] {
-  // In 1:1 duel & tournament, always lock all unsolved contestants even if mobile socket briefly flickers
   if (state.format === 'duel1v1' || state.format === 'tournament') {
     return getActivePlayers(state, { unsolvedOnly: true, connectedOnly: false }).map(
       (p) => p.playerId,
     )
   }
-  // In 1 vs N and group rooms, prefer connected unsolved active players (fallback to all unsolved non-left if all momentarily flickered)
   const connectedUnsolved = getActivePlayers(state, { unsolvedOnly: true, connectedOnly: true })
   if (connectedUnsolved.length > 0) {
     return connectedUnsolved.map((p) => p.playerId)
@@ -117,7 +124,7 @@ export function computeTurnTargetIds(state: RoomState): string[] {
 
 /**
  * Participants currently expected to submit to close the active turn.
- * Transient mobile disconnects do NOT remove a player mid-turn (prevents others from bypassing turn locks);
+ * Transient mobile disconnects do NOT remove a player mid-turn;
  * only explicit `leave_room`, per-turn timer expiry, or host force-close advances past an unsubmitted player.
  */
 export function getWaitingTurnTargets(state: RoomState): PlayerProgress[] {
@@ -134,7 +141,7 @@ export function getWaitingTurnTargets(state: RoomState): PlayerProgress[] {
     .map((id) => state.players[id])
     .filter(
       (p): p is PlayerProgress =>
-        Boolean(p && p.role === 'player' && !p.isSeedSlot && !p.left),
+        Boolean(p && p.role === 'player' && !p.isSeedSlot && !p.left && p.solvedAt === null),
     )
 }
 
@@ -183,6 +190,7 @@ export function buildRoundEndState(
     turnSubmittedIds: [],
     endsAt: null,
     consecutiveEmptyTurns: 0,
+    lastTurnClosedByTimeout: false,
     roundOutcome: opts.outcome ?? prev.roundOutcome ?? null,
     roundWinnerIds: opts.winnerIds ?? prev.roundWinnerIds ?? [],
     revealedAnswer,
@@ -191,8 +199,10 @@ export function buildRoundEndState(
 }
 
 /**
- * Close the current turn (all targets submitted, per-turn timer expired, or host forced turn close)
- * and either resolve win/draw/timeout or open Turn T+1 with a fresh per-turn timer.
+ * Close the current turn (all targets submitted, per-turn timer expired, or host forced turn close):
+ * 1) Commit all pendingTurnRows (sorted by submittedAt ascending) into hostFullRows & player solve/score state.
+ * 2) Evaluate mode-specific win/draw/early-end rules.
+ * 3) If round continues, open Turn T+1 with a fresh per-turn timer.
  */
 export function closeTurnTransition(
   prev: RoomState,
@@ -203,19 +213,89 @@ export function closeTurnTransition(
   const now = opts.now ?? Date.now()
   const timedOut = Boolean(opts.timedOut)
 
-  const hadSubmissions = prev.turnSubmittedIds.length > 0
+  const pendingEntries = Object.entries(vault.pendingTurnRows).sort(
+    (a, b) => a[1].submittedAt - b[1].submittedAt,
+  )
+  const hadSubmissions = prev.turnSubmittedIds.length > 0 || pendingEntries.length > 0
   const nextEmptyTurns = timedOut && !hadSubmissions ? (prev.consecutiveEmptyTurns ?? 0) + 1 : 0
 
+  let nextPlayers: Record<string, PlayerProgress> = { ...prev.players }
+  let nextRoundParticipantCount = prev.roundParticipantCount ?? 0
+
+  const activeIds =
+    prev.activeParticipantIds.length > 0
+      ? prev.activeParticipantIds
+      : Object.values(nextPlayers)
+          .filter((p) => p.role === 'player' && !p.isSeedSlot)
+          .map((p) => p.playerId)
+
+  let alreadySolvedCount = activeIds.filter(
+    (id) => nextPlayers[id]?.solvedAt !== null && nextPlayers[id]?.solvedAt !== undefined,
+  ).length
+
+  // Commit every pending guess for Turn T into hostFullRows & public player progress!
+  const solvedThisTurnIds: string[] = []
+  for (const [pid, row] of pendingEntries) {
+    const player = nextPlayers[pid]
+    if (!player || player.role !== 'player' || player.solvedAt !== null) continue
+
+    const prevFull = vault.hostFullRows[pid] ?? []
+    vault.hostFullRows[pid] = [...prevFull, row]
+
+    const solved = row.signals.length > 0 && isAllGreen(row.signals)
+    if (solved) {
+      solvedThisTurnIds.push(pid)
+      if (prev.format === 'classroom') {
+        // Lock participant count on first solve to actual active count (prevents P1-4 score duplication & P1-1 score inversion!)
+        const lockedTotal =
+          nextRoundParticipantCount > 0
+            ? nextRoundParticipantCount
+            : Math.max(1, activeIds.length)
+        nextRoundParticipantCount = lockedTotal
+        const solveRank = ++alreadySolvedCount
+        const earned = calculateSequentialRankScore(solveRank, lockedTotal)
+        nextPlayers = {
+          ...nextPlayers,
+          [pid]: {
+            ...player,
+            solvedAt: row.submittedAt,
+            solvedTurn: prev.turn,
+            solveRank,
+            roundScore: earned,
+            totalScore: player.totalScore + earned,
+          },
+        }
+      } else {
+        nextPlayers = {
+          ...nextPlayers,
+          [pid]: {
+            ...player,
+            solvedAt: row.submittedAt,
+            solvedTurn: prev.turn,
+          },
+        }
+      }
+    }
+  }
+  vault.pendingTurnRows = {}
+
+  const committedState: RoomState = {
+    ...prev,
+    players: nextPlayers,
+    roundParticipantCount: nextRoundParticipantCount,
+  }
+
   // 1) Non-classroom modes (group, duel1v1, tournament): fewest turns wins; same-turn tie = DRAW -> rematch!
-  if (prev.format !== 'classroom') {
-    const activeNonLeft = getActivePlayers(prev)
-    const solvedThisTurn = activeNonLeft.filter((p) => p.solvedTurn === prev.turn)
+  if (committedState.format !== 'classroom') {
+    const solvedThisTurn = solvedThisTurnIds
+      .map((id) => committedState.players[id])
+      .filter((p): p is PlayerProgress => Boolean(p))
 
     if (solvedThisTurn.length === 1) {
       const winner = solvedThisTurn[0]
       const earned = 100
-      const nextPlayers: Record<string, PlayerProgress> = {
-        ...prev.players,
+      const scoredPlayers: Record<string, PlayerProgress> = {
+        ...committedState.players,
         [winner.playerId]: {
           ...winner,
           solveRank: 1,
@@ -223,13 +303,15 @@ export function closeTurnTransition(
           totalScore: winner.totalScore + earned,
         },
       }
-      const scoredState: RoomState = { ...prev, players: nextPlayers }
+      const scoredState: RoomState = { ...committedState, players: scoredPlayers }
 
-      if (prev.format === 'tournament' && prev.bracket?.activeMatchId) {
-        const activeMatch = prev.bracket.matches.find((m) => m.id === prev.bracket?.activeMatchId)
+      if (committedState.format === 'tournament' && committedState.bracket?.activeMatchId) {
+        const activeMatch = committedState.bracket.matches.find(
+          (m) => m.id === committedState.bracket?.activeMatchId,
+        )
         if (activeMatch) {
-          const slotAPlayer = resolveSlotPlayerId(nextPlayers, activeMatch.playerAId)
-          const slotBPlayer = resolveSlotPlayerId(nextPlayers, activeMatch.playerBId)
+          const slotAPlayer = resolveSlotPlayerId(scoredPlayers, activeMatch.playerAId)
+          const slotBPlayer = resolveSlotPlayerId(scoredPlayers, activeMatch.playerBId)
           const winSlot =
             winner.playerId === slotAPlayer
               ? activeMatch.playerAId
@@ -237,7 +319,7 @@ export function closeTurnTransition(
                 ? activeMatch.playerBId
                 : null
           if (winSlot) {
-            const nextBracket = completeTournamentMatch(prev.bracket, activeMatch.id, winSlot)
+            const nextBracket = completeTournamentMatch(committedState.bracket, activeMatch.id, winSlot)
             return buildRoundEndState(
               { ...scoredState, bracket: nextBracket },
               vault.secretPuzzle,
@@ -259,29 +341,51 @@ export function closeTurnTransition(
     }
 
     if (solvedThisTurn.length >= 2) {
-      // Same-turn tie: DRAW! Keep tournament activeMatchId open so host launches a rematch cleanly
-      return buildRoundEndState(prev, vault.secretPuzzle, vault.secretDuelPuzzles, {
+      return buildRoundEndState(committedState, vault.secretPuzzle, vault.secretDuelPuzzles, {
         explicitPhase: 'round-result',
         outcome: 'draw',
         winnerIds: solvedThisTurn.map((p) => p.playerId),
       })
     }
 
-    // Nobody solved this turn
-    if (timedOut && nextEmptyTurns >= 2) {
-      return buildRoundEndState(prev, vault.secretPuzzle, vault.secretDuelPuzzles, {
+    // If all active players explicitly left, abort instead of spinning empty turns forever (P1-3)
+    const remainingActive = getActivePlayers(committedState)
+    if (remainingActive.length === 0) {
+      if (committedState.format === 'tournament' && committedState.bracket?.activeMatchId) {
+        const activeMatchId = committedState.bracket.activeMatchId
+        return {
+          ...committedState,
+          phase: 'lobby',
+          turn: 0,
+          turnTargetIds: [],
+          turnSubmittedIds: [],
+          endsAt: null,
+          lastTurnClosedByTimeout: false,
+          activeParticipantIds: [],
+          bracket: {
+            ...committedState.bracket,
+            activeMatchId: null,
+            matches: committedState.bracket.matches.map((m) =>
+              m.id === activeMatchId ? { ...m, status: 'ready', winnerId: null } : m,
+            ),
+          },
+        }
+      }
+      return buildRoundEndState(committedState, vault.secretPuzzle, vault.secretDuelPuzzles, {
         explicitPhase: 'round-result',
-        outcome: 'timeout',
+        outcome: 'manual-end',
         winnerIds: [],
       })
     }
 
+    // Nobody solved this turn: always advance to Turn T+1 with a fresh per-turn timer
     const nextBase: RoomState = {
-      ...prev,
-      turn: prev.turn + 1,
+      ...committedState,
+      turn: committedState.turn + 1,
       turnSubmittedIds: [],
       consecutiveEmptyTurns: nextEmptyTurns,
-      endsAt: computeTurnEndsAt(prev.settings.timeLimitSec, now),
+      lastTurnClosedByTimeout: timedOut,
+      endsAt: computeTurnEndsAt(committedState.settings.timeLimitSec, now),
     }
     return {
       ...nextBase,
@@ -289,35 +393,29 @@ export function closeTurnTransition(
     }
   }
 
-  // 2) Classroom (1 vs N) mode: sequential N-player ranking; ends as soon as <= 1 unsolved remains
-  const activeNonLeft = getActivePlayers(prev)
+  // 2) Classroom (1 vs N) mode: after Turn T closes, end immediately if <= 1 unsolved remains (or 0 active players left)
+  const activeNonLeft = getActivePlayers(committedState)
   const remainingUnsolved = activeNonLeft.filter((p) => p.solvedAt === null)
   const shouldEndClassroom =
+    activeNonLeft.length === 0 ||
     (activeNonLeft.length >= 2 && remainingUnsolved.length <= 1) ||
     (activeNonLeft.length === 1 && remainingUnsolved.length === 0)
 
   if (shouldEndClassroom) {
-    const first = findScopedFirstSolver(prev)
-    return buildRoundEndState(prev, vault.secretPuzzle, vault.secretDuelPuzzles, {
-      outcome: first ? 'win' : 'timeout',
-      winnerIds: first ? [first.playerId] : [],
-    })
-  }
-
-  if (timedOut && nextEmptyTurns >= 2) {
-    const first = findScopedFirstSolver(prev)
-    return buildRoundEndState(prev, vault.secretPuzzle, vault.secretDuelPuzzles, {
-      outcome: first ? 'win' : 'timeout',
+    const first = findScopedFirstSolver(committedState)
+    return buildRoundEndState(committedState, vault.secretPuzzle, vault.secretDuelPuzzles, {
+      outcome: first ? 'win' : 'manual-end',
       winnerIds: first ? [first.playerId] : [],
     })
   }
 
   const nextBase: RoomState = {
-    ...prev,
-    turn: prev.turn + 1,
+    ...committedState,
+    turn: committedState.turn + 1,
     turnSubmittedIds: [],
     consecutiveEmptyTurns: nextEmptyTurns,
-    endsAt: computeTurnEndsAt(prev.settings.timeLimitSec, now),
+    lastTurnClosedByTimeout: timedOut,
+    endsAt: computeTurnEndsAt(committedState.settings.timeLimitSec, now),
   }
   return {
     ...nextBase,
@@ -335,6 +433,7 @@ export function handleGuessTransition(
     tokens: string[]
     submittedTurn: unknown
     now?: number
+    onPrivateResult?: (targetPlayerId: string, result: PrivateTurnResult) => void
   },
 ): RoomState {
   const { playerId, roundId, reqId, tokens, submittedTurn } = params
@@ -359,7 +458,7 @@ export function handleGuessTransition(
 
   const player = prev.players[playerId]
   if (!player || player.role !== 'player' || player.left || player.solvedAt !== null) return prev
-  if (prev.turnSubmittedIds.includes(playerId)) return prev
+  if (prev.turnSubmittedIds.includes(playerId) || vault.pendingTurnRows[playerId]) return prev
   if (
     prev.activeParticipantIds.length > 0 &&
     !prev.activeParticipantIds.includes(playerId)
@@ -381,69 +480,31 @@ export function handleGuessTransition(
 
   vault.processedReqIds.add(reqId)
 
-  // Grade IMMEDIATELY so the submitting player sees their own Green/Yellow/Red signals right away!
+  // Grade immediately into host-only pendingTurnRows (NOT public RoomState!)
+  // and deliver immediate signal result ONLY to the submitting player via private channel!
   const signals = evaluateSignals(tokens, secretPuzzle.tokens)
   const solved = isAllGreen(signals)
-  const prevFull = vault.hostFullRows[playerId] ?? []
-  vault.hostFullRows[playerId] = [
-    ...prevFull,
-    {
-      reqId,
-      turn: prev.turn,
-      tokens,
-      signals,
-      submittedAt: now,
-    },
-  ]
-
-  let updatedPlayer: PlayerProgress = {
-    ...player,
-    connected: true,
-    left: false,
+  vault.pendingTurnRows[playerId] = {
+    reqId,
+    turn: prev.turn,
+    tokens,
+    signals,
+    submittedAt: now,
   }
+  params.onPrivateResult?.(playerId, {
+    roundId: prev.roundId,
+    turn: prev.turn,
+    reqId,
+    signals,
+    isSolved: solved,
+    submittedAt: now,
+  })
 
-  let nextRoundParticipantCount = prev.roundParticipantCount ?? 0
-
-  if (solved) {
-    if (prev.format === 'classroom') {
-      // 1 vs N: speed matters! Lock participant count so late joiners NEVER invert sequential rank scores
-      const activeIds =
-        prev.activeParticipantIds.length > 0
-          ? prev.activeParticipantIds
-          : Object.values(prev.players)
-              .filter((p) => p.role === 'player' && !p.isSeedSlot)
-              .map((p) => p.playerId)
-      const lockedTotal =
-        nextRoundParticipantCount > 0 ? nextRoundParticipantCount : Math.max(1, activeIds.length)
-      nextRoundParticipantCount = lockedTotal
-      const alreadySolvedCount = activeIds.filter(
-        (id) => prev.players[id]?.solvedAt !== null && prev.players[id]?.solvedAt !== undefined,
-      ).length
-      const solveRank = alreadySolvedCount + 1
-      const earned = calculateSequentialRankScore(solveRank, lockedTotal)
-      updatedPlayer = {
-        ...updatedPlayer,
-        solvedAt: now,
-        solvedTurn: prev.turn,
-        solveRank,
-        roundScore: earned,
-        totalScore: player.totalScore + earned,
-      }
-    } else {
-      // group, duel1v1, tournament: mark solvedTurn = prev.turn, defer win/draw decision until turn closes!
-      updatedPlayer = {
-        ...updatedPlayer,
-        solvedAt: now,
-        solvedTurn: prev.turn,
-      }
-    }
-  }
-
+  // Public state ONLY records that playerId submitted in Turn T (ZERO leak of signals/solve/score!)
   const nextPlayers: Record<string, PlayerProgress> = {
     ...prev.players,
-    [playerId]: updatedPlayer,
+    [playerId]: { ...player, connected: true, left: false },
   }
-
   const nextSubmittedIds = prev.turnSubmittedIds.includes(playerId)
     ? prev.turnSubmittedIds
     : [...prev.turnSubmittedIds, playerId]
@@ -451,28 +512,12 @@ export function handleGuessTransition(
   const afterSubmit: RoomState = {
     ...prev,
     players: nextPlayers,
-    roundParticipantCount: nextRoundParticipantCount,
     turnSubmittedIds: nextSubmittedIds,
     consecutiveEmptyTurns: 0,
+    // Keep lastTurnClosedByTimeout intact for the rest of Turn T so other players don't miss the turn-start banner (P2-1)
   }
 
-  // 1 vs N immediate early round end when only 1 unsolved player remains (or solo player solved)
-  if (prev.format === 'classroom' && solved) {
-    const activeNonLeft = getActivePlayers(afterSubmit)
-    const remainingUnsolved = activeNonLeft.filter((p) => p.solvedAt === null)
-    if (
-      (activeNonLeft.length >= 2 && remainingUnsolved.length <= 1) ||
-      (activeNonLeft.length === 1 && remainingUnsolved.length === 0)
-    ) {
-      const first = findScopedFirstSolver(afterSubmit)
-      return buildRoundEndState(afterSubmit, vault.secretPuzzle, vault.secretDuelPuzzles, {
-        outcome: 'win',
-        winnerIds: first ? [first.playerId] : [playerId],
-      })
-    }
-  }
-
-  // Check if ALL targets for the current turn have now submitted
+  // Wait for ALL targets in Turn T to finish before closing Turn T & committing public results!
   const waitingTargets = getWaitingTurnTargets(afterSubmit)
   const allTargetsSubmitted =
     waitingTargets.length > 0 &&
@@ -482,7 +527,6 @@ export function handleGuessTransition(
     return closeTurnTransition(afterSubmit, vault, { now, timedOut: false })
   }
 
-  // Player sees own signals immediately while staying turn-locked waiting for remaining targets!
   return afterSubmit
 }
 
@@ -530,6 +574,7 @@ export function maybeStartDuelFromCrafts(
     [idB]: puzzleForB,
   }
   vault.hostFullRows = {}
+  vault.pendingTurnRows = {}
   vault.processedReqIds.clear()
 
   const roundId = `r-${prev.round + 1}-${now}`
@@ -543,6 +588,7 @@ export function maybeStartDuelFromCrafts(
     turnTargetIds: [idA, idB],
     turnSubmittedIds: [],
     consecutiveEmptyTurns: 0,
+    lastTurnClosedByTimeout: false,
     roundOutcome: null,
     roundWinnerIds: [],
     publicPuzzle: null,
@@ -578,14 +624,10 @@ export function handlePresenceTransition(
 
   const updated: RoomState = { ...prev, players: nextPlayers }
 
-  // Defensive recovery: if a 1:1 crafting room had both crafts ready when presence updated, start immediately
   if (updated.format === 'duel1v1' && updated.phase === 'crafting') {
     return maybeStartDuelFromCrafts(updated, vault, now)
   }
 
-  // Note: Do NOT auto-skip an active turn on transient presence offline flicker
-  // (prevents mobile sleep/tab-switch from letting others bypass turn lock).
-  // Per-turn timer, explicit leave_room, or host force-close handles dropped players cleanly!
   return updated
 }
 
@@ -633,28 +675,25 @@ export function handleLeaveTransition(
 
   if (updated.phase !== 'playing') return updated
 
-  // In 1 vs N, if leaving drops remaining unsolved to <= 1 (and at least 1 solved across active participants), end round cleanly
-  if (updated.format === 'classroom') {
-    const activeNonLeft = getActivePlayers(updated)
-    const remainingUnsolved = activeNonLeft.filter((p) => p.solvedAt === null)
-    const first = findScopedFirstSolver(updated)
-    if (first && remainingUnsolved.length <= 1) {
-      return buildRoundEndState(updated, vault.secretPuzzle, vault.secretDuelPuzzles, {
-        outcome: 'win',
-        winnerIds: [first.playerId],
-      })
-    }
-  }
+  // P1-1 & P1-3: Never end the round before remaining turn targets finish Turn T!
+  // Only close the turn if 0 targets remain OR every remaining target has already submitted!
+  const remainingTargets = nextTurnTargets
+    .map((id) => updated.players[id])
+    .filter(
+      (p): p is PlayerProgress =>
+        Boolean(p && p.role === 'player' && !p.isSeedSlot && !p.left && p.solvedAt === null),
+    )
 
-  // If all remaining targets for this turn have already submitted, advance/close the turn immediately
-  const waitingTargets = getWaitingTurnTargets(updated)
-  if (
-    waitingTargets.length > 0 &&
-    waitingTargets.every((p) => updated.turnSubmittedIds.includes(p.playerId))
-  ) {
+  if (remainingTargets.length === 0) {
+    // 0 targets left in Turn T: closeTurnTransition commits any pending rows and ends/cancels cleanly!
     return closeTurnTransition(updated, vault, { now, timedOut: false })
   }
 
+  if (remainingTargets.every((p) => updated.turnSubmittedIds.includes(p.playerId))) {
+    return closeTurnTransition(updated, vault, { now, timedOut: false })
+  }
+
+  // Remaining player(s) still need to finish Turn T — keep Turn T open!
   return updated
 }
 
@@ -666,6 +705,7 @@ export function startRoundTransition(
 ): RoomState {
   vault.secretPuzzle = puzzle
   vault.hostFullRows = {}
+  vault.pendingTurnRows = {}
   vault.processedReqIds.clear()
 
   const nextRound = prev.round + 1
@@ -693,8 +733,10 @@ export function startRoundTransition(
     turn: 1,
     turnTargetIds: [],
     turnSubmittedIds: [],
-    roundParticipantCount: activeIds.length,
+    // Keep 0 until first solve closes so players joining before first submission get distinct sequential ranks (P1-4)
+    roundParticipantCount: 0,
     consecutiveEmptyTurns: 0,
+    lastTurnClosedByTimeout: false,
     roundOutcome: null,
     roundWinnerIds: [],
     publicPuzzle: toPublicPuzzle(puzzle),
@@ -723,13 +765,12 @@ export function startTournamentMatchTransition(
 
   const realA = resolveSlotPlayerId(prev.players, target.playerAId)
   const realB = resolveSlotPlayerId(prev.players, target.playerBId)
-  // Guard against same real player assigned to both slots (prevents self-draw bug)
   if (!realA || !realB || realA === realB) return prev
   const contestants = [realA, realB]
 
-  // Mutate host secret vault ONLY after all transition guards pass!
   vault.secretPuzzle = puzzle
   vault.hostFullRows = {}
+  vault.pendingTurnRows = {}
   vault.processedReqIds.clear()
 
   const endsAt = computeTurnEndsAt(prev.settings.timeLimitSec, now)
@@ -739,7 +780,7 @@ export function startTournamentMatchTransition(
   const resetPlayers: Record<string, PlayerProgress> = {}
   for (const [id, p] of Object.entries(prev.players)) {
     resetPlayers[id] = contestants.includes(id)
-      ? { ...p, rows: [], solvedAt: null, solvedTurn: null, solveRank: null, roundScore: 0 }
+      ? { ...p, left: false, rows: [], solvedAt: null, solvedTurn: null, solveRank: null, roundScore: 0 }
       : p
   }
 
@@ -753,6 +794,7 @@ export function startTournamentMatchTransition(
     turnSubmittedIds: [],
     roundParticipantCount: contestants.length,
     consecutiveEmptyTurns: 0,
+    lastTurnClosedByTimeout: false,
     roundOutcome: null,
     roundWinnerIds: [],
     publicPuzzle: toPublicPuzzle(puzzle),
@@ -792,21 +834,21 @@ export function rematchTournamentMatchTransition(
 
   const realA = resolveSlotPlayerId(prev.players, target.playerAId)
   const realB = resolveSlotPlayerId(prev.players, target.playerBId)
-  // Guard against same real player assigned to both slots (prevents self-draw bug)
   if (!realA || !realB || realA === realB) return prev
   const contestants = [realA, realB]
 
-  // Mutate host secret vault ONLY after all transition guards pass!
   vault.secretPuzzle = puzzle
   vault.hostFullRows = {}
+  vault.pendingTurnRows = {}
   vault.processedReqIds.clear()
+
   const endsAt = computeTurnEndsAt(prev.settings.timeLimitSec, now)
   const roundId = `m-${matchId}-re-${now}`
 
   const resetPlayers: Record<string, PlayerProgress> = {}
   for (const [id, p] of Object.entries(prev.players)) {
     resetPlayers[id] = contestants.includes(id)
-      ? { ...p, rows: [], solvedAt: null, solvedTurn: null, solveRank: null, roundScore: 0 }
+      ? { ...p, left: false, rows: [], solvedAt: null, solvedTurn: null, solveRank: null, roundScore: 0 }
       : p
   }
 
@@ -820,6 +862,7 @@ export function rematchTournamentMatchTransition(
     turnSubmittedIds: [],
     roundParticipantCount: contestants.length,
     consecutiveEmptyTurns: 0,
+    lastTurnClosedByTimeout: false,
     roundOutcome: null,
     roundWinnerIds: [],
     publicPuzzle: toPublicPuzzle(puzzle),
@@ -861,6 +904,8 @@ export function forceMatchWinnerTransition(
   if (!target || target.status !== 'active') return prev
   if (winnerSlotId !== target.playerAId && winnerSlotId !== target.playerBId) return prev
 
+  vault.pendingTurnRows = {}
+
   const nextBracket = completeTournamentMatch(prev.bracket, matchId, winnerSlotId)
   const winnerPlayerId = resolveSlotPlayerId(prev.players, winnerSlotId)
   return buildRoundEndState(
@@ -880,7 +925,6 @@ export function startDuelCraftingTransition(
   vault: HostSecretVault,
   now = Date.now(),
 ): RoomState {
-  // Lock exactly 2 non-left players (prioritizing host and connected players)
   const eligible = Object.values(prev.players)
     .filter((p) => p.role === 'player' && !p.isSeedSlot && !p.left)
     .sort((a, b) => {
@@ -897,6 +941,7 @@ export function startDuelCraftingTransition(
   vault.secretDuelPuzzles = {}
   vault.secretDuelCrafts = {}
   vault.hostFullRows = {}
+  vault.pendingTurnRows = {}
   vault.processedReqIds.clear()
 
   const nextPlayers: Record<string, PlayerProgress> = {}
@@ -921,6 +966,7 @@ export function startDuelCraftingTransition(
     turnSubmittedIds: [],
     roundParticipantCount: 2,
     consecutiveEmptyTurns: 0,
+    lastTurnClosedByTimeout: false,
     roundOutcome: null,
     roundWinnerIds: [],
     publicPuzzle: null,
@@ -949,14 +995,11 @@ export function handleCraftTransition(
   const now = params.now ?? Date.now()
 
   if (prev.phase !== 'crafting') return prev
-  // Reject stale crafts from an earlier crafting session
   if (craftSessionId && craftSessionId !== prev.roundId) return prev
   const player = prev.players[playerId]
   if (!player || player.role !== 'player' || player.left) return prev
-  // Strictly accept only the first valid craft per participant (never overwrite already-accepted craft)
   if (player.craftedReady || vault.secretDuelCrafts[playerId]) return prev
 
-  // Only accept crafts from the 2 locked duel participants
   if (prev.activeParticipantIds.length !== 2 || !prev.activeParticipantIds.includes(playerId)) {
     return prev
   }
@@ -971,7 +1014,6 @@ export function handleCraftTransition(
     if (!check.valid) return prev
   }
 
-  // Receiving a valid craft proves the player is online (prevents iOS Safari presence race!)
   vault.secretDuelCrafts[playerId] = { tokens, mode, subject }
   const nextPlayers: Record<string, PlayerProgress> = {
     ...prev.players,

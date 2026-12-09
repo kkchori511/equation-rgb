@@ -111,8 +111,10 @@ export interface RoomState {
   turnSubmittedIds: string[]
   /** Locked participant count for 1 vs N sequential scoring so late joiners never invert rank scores */
   roundParticipantCount?: number
-  /** Count of consecutive timed-out turns with 0 submissions (prevents infinite AFK loops) */
+  /** Count of consecutive timed-out turns with 0 submissions */
   consecutiveEmptyTurns?: number
+  /** True when the immediately preceding turn advanced because the per-turn timer expired */
+  lastTurnClosedByTimeout?: boolean
   /** Outcome metadata set when a round ends */
   roundOutcome?: RoundOutcome | null
   /** Winner ID (for 'win') or tied player IDs (for 'draw' needing rematch) */

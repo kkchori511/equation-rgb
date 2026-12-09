@@ -91,6 +91,8 @@ export function MultiplayerHub({
     myPendingTokens,
     mySubmitting,
     myTurnLocked,
+    mySolvedThisTurn,
+    clockOffsetMs,
   } = roomApi
 
   /** Generate a fresh puzzle avoiding an immediate repeat of the previous round's puzzle */
@@ -100,6 +102,15 @@ export function MultiplayerHub({
       candidate = generatePuzzle(m, s)
     }
     return candidate
+  }
+
+  const padSlots = (arr: readonly string[], len: number): string[] =>
+    Array.from({ length: len }, (_, i) => arr[i] ?? '')
+
+  const trimTrailingEmpty = (slots: readonly string[]): string[] => {
+    let end = slots.length
+    while (end > 0 && !slots[end - 1]) end--
+    return slots.slice(0, end)
   }
 
   // Hub setup form state
@@ -120,11 +131,11 @@ export function MultiplayerHub({
   const [joinTeam, setJoinTeam] = useState('1반')
   const [joinRole, setJoinRole] = useState<RoomRole>('player')
 
-  // Teacher keypad composer state (classroom mode)
+  // Teacher keypad composer state (classroom mode) — fixed-slot array so user can tap & fill ANY cell freely!
   const [composeTab, setComposeTab] = useState<'auto' | 'custom'>('auto')
   const [customMode, setCustomMode] = useState<GameMode>('highschool')
   const [customSubject, setCustomSubject] = useState<Exclude<SubjectId, 'all'>>('common-2')
-  const [customTokens, setCustomTokens] = useState<string[]>([])
+  const [customTokens, setCustomTokens] = useState<string[]>(() => new Array<string>(13).fill(''))
   const [customCursor, setCustomCursor] = useState(0)
   const [customGiven, setCustomGiven] = useState('')
   const [customHint, setCustomHint] = useState('')
@@ -132,7 +143,7 @@ export function MultiplayerHub({
   const [composeError, setComposeError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
-  // 1:1 duel crafting state (supports both Classic 9-cell and High School 9~13 tokens!)
+  // 1:1 duel crafting state — fixed-slot array so user can tap & fill ANY cell freely!
   const [craftDraft, setCraftDraft] = useState<string[]>([])
   const [craftCursor, setCraftCursor] = useState(0)
   const [craftError, setCraftError] = useState<string | null>(null)
@@ -185,6 +196,15 @@ export function MultiplayerHub({
       })
     }
   }, [craftCursor, craftDraft.length])
+
+  // Reset 1:1 crafting draft for BOTH players whenever a new crafting session starts (P2-2)
+  useEffect(() => {
+    if (room?.phase === 'crafting') {
+      setCraftDraft([])
+      setCraftCursor(0)
+      setCraftError(null)
+    }
+  }, [room?.phase, room?.roundId])
 
   const handleCreate = async () => {
     setCreateError(null)
@@ -275,7 +295,12 @@ export function MultiplayerHub({
 
     // Validate teacher custom puzzle strictly before starting
     if (customMode === 'classic') {
-      const check = validateClassicEquation(customTokens)
+      const slots = padSlots(customTokens, CLASSIC_LENGTH)
+      if (slots.some((t) => !t)) {
+        setComposeError(`클래식 직접 출제는 ${CLASSIC_LENGTH}칸을 모두 채워야 합니다.`)
+        return
+      }
+      const check = validateClassicEquation(slots)
       if (!check.valid) {
         setComposeError(check.reason ?? `클래식 직접 출제는 성립하는 ${CLASSIC_LENGTH}칸 등식이어야 합니다.`)
         return
@@ -286,14 +311,19 @@ export function MultiplayerHub({
         subject: 'all',
         unit: '교사 출제 / 클래식',
         title: '선생님 문제',
-        tokens: customTokens,
+        tokens: slots,
         given: customGiven.trim() || undefined,
         hint: customHint.trim() || undefined,
         explanation:
-          customExplain.trim() || `선생님이 직접 출제한 수식: ${customTokens.join(' ')}`,
+          customExplain.trim() || `선생님이 직접 출제한 수식: ${slots.join(' ')}`,
       })
     } else {
-      const syntaxCheck = validateHighSchoolSyntax(customTokens, customSubject)
+      const trimmed = trimTrailingEmpty(padSlots(customTokens, 13))
+      if (trimmed.some((t) => !t)) {
+        setComposeError('수식 중간에 비어 있는 칸을 모두 채워 주세요.')
+        return
+      }
+      const syntaxCheck = validateHighSchoolSyntax(trimmed, customSubject)
       if (!syntaxCheck.valid) {
         setComposeError(syntaxCheck.reason ?? '고등수학 수식 문법을 확인해 주세요.')
         return
@@ -305,15 +335,15 @@ export function MultiplayerHub({
         subject: customSubject,
         unit: `교사 출제 / ${subName}`,
         title: '직접 출제 수식',
-        tokens: customTokens,
+        tokens: trimmed,
         given: customGiven.trim() || undefined,
         hint: customHint.trim() || undefined,
         explanation:
-          customExplain.trim() || `직접 출제한 ${subName} 수식: ${customTokens.join(' ')}`,
+          customExplain.trim() || `직접 출제한 ${subName} 수식: ${trimmed.join(' ')}`,
       })
     }
 
-    setCustomTokens([])
+    setCustomTokens(new Array<string>(customMode === 'classic' ? CLASSIC_LENGTH : 13).fill(''))
     setCustomCursor(0)
     setCustomGiven('')
     setCustomHint('')
@@ -767,17 +797,21 @@ export function MultiplayerHub({
             ) : (
               (() => {
                 const customMaxLen = customMode === 'classic' ? CLASSIC_LENGTH : 13
-                const customPreviewLen =
+                const customSlots = padSlots(customTokens, customMaxLen)
+                const customFilledCount = customSlots.filter(Boolean).length
+                const customClassicLive =
                   customMode === 'classic'
-                    ? CLASSIC_LENGTH
-                    : Math.max(9, Math.min(13, Math.max(customTokens.length + 1, customCursor + 1)))
+                    ? customFilledCount === CLASSIC_LENGTH
+                      ? validateClassicEquation(customSlots)
+                      : null
+                    : null
                 return (
                   <div className="composer-custom-body">
                     <div className="forfeit-warning-box" role="note">
                       <strong>⚠️ 출제 규칙 안내:</strong>{' '}
                       {customMode === 'classic'
-                        ? '양변의 값이 같은 9칸 등식을 입력하세요. '
-                        : '선택한 과목 기호로 9~13칸 수식을 입력하세요. '}
+                        ? '양변의 값이 같은 9칸 등식을 입력하세요(실시간 자동 검증). '
+                        : '선택한 과목 기호로 9~13칸 수식을 입력하세요. 어느 칸이든 눌러 바로 입력할 수 있습니다. '}
                       수학적으로 성립하지 않는 식을 출제하면 <strong>당신은 무조건 몰수패</strong>를
                       당하게 됩니다.
                     </div>
@@ -787,14 +821,17 @@ export function MultiplayerHub({
                         className="text-input subject-quick-select"
                         value={customMode}
                         onChange={(e) => {
-                          setCustomMode(e.target.value as GameMode)
-                          setCustomTokens([])
+                          const nextMode = e.target.value as GameMode
+                          setCustomMode(nextMode)
+                          setCustomTokens(
+                            new Array<string>(nextMode === 'classic' ? CLASSIC_LENGTH : 13).fill(''),
+                          )
                           setCustomCursor(0)
                           setComposeError(null)
                         }}
                       >
-                        <option value="classic">클래식 (9칸 등식 검증)</option>
-                        <option value="highschool">고등수학 (9~13칸 필수)</option>
+                        <option value="classic">클래식 (9칸 등식 자동 검증)</option>
+                        <option value="highschool">고등수학 (9~13칸 자유 입력)</option>
                       </select>
 
                       {customMode === 'highschool' && (
@@ -803,7 +840,7 @@ export function MultiplayerHub({
                           value={customSubject}
                           onChange={(e) => {
                             setCustomSubject(e.target.value as Exclude<SubjectId, 'all'>)
-                            setCustomTokens([])
+                            setCustomTokens(new Array<string>(13).fill(''))
                             setCustomCursor(0)
                             setComposeError(null)
                           }}
@@ -817,7 +854,7 @@ export function MultiplayerHub({
                       )}
 
                       <span className="meta-pill meta-len">
-                        현재 {customTokens.length}칸 (
+                        입력 {customFilledCount}/{customMaxLen}칸 (
                         {customMode === 'classic' ? '9칸 고정' : '9~13칸 필수'})
                       </span>
 
@@ -826,7 +863,7 @@ export function MultiplayerHub({
                         className="btn-ghost btn-sm"
                         onClick={() => {
                           const sample = generatePuzzle(customMode, customSubject)
-                          setCustomTokens(sample.tokens)
+                          setCustomTokens(padSlots(sample.tokens, customMaxLen))
                           setCustomCursor(Math.min(sample.tokens.length, customMaxLen - 1))
                           setCustomGiven(sample.given ?? '')
                           setCustomHint(sample.hint ?? '')
@@ -838,13 +875,32 @@ export function MultiplayerHub({
                       </button>
                     </div>
 
-                    {/* Live assembled token preview — fits 100% width, tap any tile to edit */}
+                    {customMode === 'classic' && (
+                      <div
+                        className={`classic-live-check ${
+                          customClassicLive === null
+                            ? 'pending'
+                            : customClassicLive.valid
+                              ? 'valid'
+                              : 'invalid'
+                        }`}
+                        role="status"
+                      >
+                        {customClassicLive === null
+                          ? `클래식 자동 검증: 9칸 중 ${customFilledCount}칸 입력됨 (원하는 칸을 눌러 채우면 등식 성립 여부를 자동 판정합니다)`
+                          : customClassicLive.valid
+                            ? `✓ 올바른 등식입니다${customClassicLive.valueLabel !== undefined ? ` (양변 계산값 = ${customClassicLive.valueLabel})` : ''}`
+                            : `✕ ${customClassicLive.reason ?? '올바른 등식이 아닙니다.'}`}
+                      </div>
+                    )}
+
+                    {/* Live assembled token preview — tap ANY tile (0..max-1) to place cursor freely */}
                     <div ref={customPreviewRef} className="composer-preview-scroll">
                       <div
-                        className={`composer-preview-row ${customPreviewLen >= 11 ? 'composer-preview-dense' : ''}`}
-                        style={{ ['--cols' as string]: customPreviewLen }}
+                        className={`composer-preview-row ${customMaxLen >= 11 ? 'composer-preview-dense' : ''}`}
+                        style={{ ['--cols' as string]: customMaxLen }}
                       >
-                        {Array.from({ length: customPreviewLen }, (_, i) => (
+                        {customSlots.map((tok, i) => (
                           <div
                             key={i}
                             className="preview-tile-slot"
@@ -854,9 +910,9 @@ export function MultiplayerHub({
                           >
                             <SignalTile
                               index={i}
-                              token={customTokens[i] ?? ''}
+                              token={tok}
                               active={i === customCursor}
-                              onClick={() => setCustomCursor(Math.min(i, customTokens.length))}
+                              onClick={() => setCustomCursor(i)}
                             />
                           </div>
                         ))}
@@ -876,18 +932,12 @@ export function MultiplayerHub({
                                 className={`key-btn ${isWideKeyToken(tok) ? 'key-wide' : ''} ${isRichToken(tok) ? 'key-rich' : ''}`}
                                 aria-label={getTokenAriaLabel(tok)}
                                 onClick={() => {
-                                  if (customCursor < customTokens.length) {
-                                    const next = [...customTokens]
-                                    next[customCursor] = tok
-                                    setCustomTokens(next)
-                                    setCustomCursor(Math.min(customCursor + 1, customMaxLen - 1))
-                                    setComposeError(null)
-                                  } else if (customTokens.length < customMaxLen) {
-                                    const next = [...customTokens, tok]
-                                    setCustomTokens(next)
-                                    setCustomCursor(Math.min(next.length, customMaxLen - 1))
-                                    setComposeError(null)
-                                  }
+                                  const next = padSlots(customTokens, customMaxLen)
+                                  const idx = Math.max(0, Math.min(customCursor, customMaxLen - 1))
+                                  next[idx] = tok
+                                  setCustomTokens(next)
+                                  setCustomCursor(Math.min(idx + 1, customMaxLen - 1))
+                                  setComposeError(null)
                                 }}
                               >
                                 <MathToken token={tok} />
@@ -901,8 +951,9 @@ export function MultiplayerHub({
                           type="button"
                           className="btn-ghost btn-sm"
                           onClick={() => {
-                            setCustomTokens([])
+                            setCustomTokens(new Array<string>(customMaxLen).fill(''))
                             setCustomCursor(0)
+                            setComposeError(null)
                           }}
                         >
                           <RotateCcw size={14} /> 비우기
@@ -911,14 +962,17 @@ export function MultiplayerHub({
                           type="button"
                           className="btn-ghost btn-sm"
                           onClick={() => {
-                            if (customTokens.length === 0) return
-                            const delIdx =
-                              customCursor < customTokens.length
-                                ? customCursor
-                                : customTokens.length - 1
-                            const next = customTokens.filter((_, idx) => idx !== delIdx)
-                            setCustomTokens(next)
-                            setCustomCursor(Math.max(0, Math.min(delIdx, next.length)))
+                            const next = padSlots(customTokens, customMaxLen)
+                            const idx = Math.max(0, Math.min(customCursor, customMaxLen - 1))
+                            if (next[idx]) {
+                              next[idx] = ''
+                              setCustomTokens(next)
+                            } else if (idx > 0) {
+                              next[idx - 1] = ''
+                              setCustomTokens(next)
+                              setCustomCursor(idx - 1)
+                            }
+                            setComposeError(null)
                           }}
                         >
                           <Delete size={14} /> 지우기
@@ -942,7 +996,7 @@ export function MultiplayerHub({
                           className="text-input"
                           value={customHint}
                           onChange={(e) => setCustomHint(e.target.value)}
-                          placeholder="예: 원의 표준형 공식을 떠올려 보세요"
+                          placeholder="예: 원의 방정식 공식을 떠올려 보세요"
                         />
                       </label>
                       <label className="field-label">
@@ -959,7 +1013,7 @@ export function MultiplayerHub({
                     {composeError && <div className="error-banner">{composeError}</div>}
 
                     <button type="button" className="btn-primary" onClick={handleTeacherLaunchRound}>
-                      직접 출제하고 라운드 시작 ({customTokens.length}칸)
+                      직접 출제하고 라운드 시작 ({customFilledCount}칸)
                     </button>
                   </div>
                 )
@@ -979,6 +1033,7 @@ export function MultiplayerHub({
           <BroadcasterView
             room={room}
             isHost={isHost}
+            clockOffsetMs={clockOffsetMs}
             onToggleReveal={roomApi.toggleBroadcasterReveal}
             onStartNextRound={handleTeacherLaunchRound}
             onForceRevealTurn={roomApi.forceRevealTurn}
@@ -1009,7 +1064,18 @@ export function MultiplayerHub({
             </p>
           </div>
         ) : (
-        /* 1:1 Fair Custom Equation Crafting Phase — Identical Mode, Subject, and Fixed Token Length */
+        /* 1:1 Fair Custom Equation Crafting Phase — Free-slot input + live Classic validation */
+        (() => {
+          const craftSlots = padSlots(craftDraft, duelFixedLen)
+          const craftFilledCount = craftSlots.filter(Boolean).length
+          const craftClassicLive =
+            duelCraftMode === 'classic'
+              ? craftFilledCount === CLASSIC_LENGTH
+                ? validateClassicEquation(craftSlots)
+                : null
+              : null
+
+          return (
         <div className="craft-panel">
           <div className="live-peers-bar">
             <div className="live-peers-list">
@@ -1050,24 +1116,43 @@ export function MultiplayerHub({
                 : subjects.find((s) => s.id === duelCraftSubject)?.name}{' '}
               수식을 정확히 {duelFixedLen}칸
             </strong>
-            으로 만들어 출제합니다. 칸을 눌러 바로 수정할 수 있습니다.
+            으로 만들어 출제합니다. 어느 칸이든 눌러 원하는 위치부터 자유롭게 입력할 수 있습니다.
           </p>
 
           <div className="forfeit-warning-box" role="note">
             <strong>⚠️ 출제 주의:</strong>{' '}
             {duelCraftMode === 'classic'
-              ? '양변의 값이 같은 9칸 등식을 입력하세요(자동 검증). '
+              ? '양변의 값이 같은 9칸 등식을 입력하세요(실시간 자동 검증). '
               : '과목 기호로 성립하는 수식을 입력하세요(문법 자동 검증, 수학적 성립 여부는 라운드 종료 후 공개된 정답으로 확인). '}
             수학적으로 성립하지 않는 식을 출제하면{' '}
             <strong>당신은 무조건 몰수패</strong>를 당하게 됩니다. 반드시 성립하는 식만 출제하세요!
           </div>
+
+          {duelCraftMode === 'classic' && (
+            <div
+              className={`classic-live-check ${
+                craftClassicLive === null
+                  ? 'pending'
+                  : craftClassicLive.valid
+                    ? 'valid'
+                    : 'invalid'
+              }`}
+              role="status"
+            >
+              {craftClassicLive === null
+                ? `클래식 자동 검증: 9칸 중 ${craftFilledCount}칸 입력됨 (9칸을 모두 채우면 등식 성립 여부를 즉시 검증합니다)`
+                : craftClassicLive.valid
+                  ? `✓ 올바른 등식입니다${craftClassicLive.valueLabel !== undefined ? ` (양변 계산값 = ${craftClassicLive.valueLabel})` : ''}`
+                  : `✕ ${craftClassicLive.reason ?? '올바른 등식이 아닙니다.'}`}
+            </div>
+          )}
 
           <div ref={craftPreviewRef} className="composer-preview-scroll">
             <div
               className={`composer-preview-row ${duelFixedLen >= 11 ? 'composer-preview-dense' : ''}`}
               style={{ ['--cols' as string]: duelFixedLen }}
             >
-              {Array.from({ length: duelFixedLen }, (_, i) => (
+              {craftSlots.map((tok, i) => (
                 <div
                   key={i}
                   className="preview-tile-slot"
@@ -1077,9 +1162,9 @@ export function MultiplayerHub({
                 >
                   <SignalTile
                     index={i}
-                    token={craftDraft[i] ?? ''}
-                    active={i === craftCursor}
-                    onClick={() => setCraftCursor(Math.min(i, craftDraft.length))}
+                    token={tok}
+                    active={!me?.craftedReady && i === craftCursor}
+                    onClick={me?.craftedReady ? undefined : () => setCraftCursor(i)}
                   />
                 </div>
               ))}
@@ -1095,20 +1180,17 @@ export function MultiplayerHub({
                     <button
                       key={tok}
                       type="button"
+                      disabled={Boolean(me?.craftedReady)}
                       className={`key-btn ${isWideKeyToken(tok) ? 'key-wide' : ''} ${isRichToken(tok) ? 'key-rich' : ''}`}
                       aria-label={getTokenAriaLabel(tok)}
                       onClick={() => {
+                        if (me?.craftedReady) return
                         setCraftError(null)
-                        if (craftCursor < craftDraft.length) {
-                          const next = [...craftDraft]
-                          next[craftCursor] = tok
-                          setCraftDraft(next)
-                          setCraftCursor(Math.min(craftCursor + 1, duelFixedLen - 1))
-                        } else if (craftDraft.length < duelFixedLen) {
-                          const next = [...craftDraft, tok]
-                          setCraftDraft(next)
-                          setCraftCursor(Math.min(next.length, duelFixedLen - 1))
-                        }
+                        const next = padSlots(craftDraft, duelFixedLen)
+                        const idx = Math.max(0, Math.min(craftCursor, duelFixedLen - 1))
+                        next[idx] = tok
+                        setCraftDraft(next)
+                        setCraftCursor(Math.min(idx + 1, duelFixedLen - 1))
                       }}
                     >
                       <MathToken token={tok} />
@@ -1125,10 +1207,12 @@ export function MultiplayerHub({
             <button
               type="button"
               className="btn-ghost"
+              disabled={Boolean(me?.craftedReady)}
               onClick={() => {
+                if (me?.craftedReady) return
                 const auto = generatePuzzle(duelCraftMode, duelCraftSubject, duelFixedLen)
-                setCraftDraft(auto.tokens)
-                setCraftCursor(Math.min(auto.tokens.length, duelFixedLen - 1))
+                setCraftDraft(padSlots(auto.tokens, duelFixedLen))
+                setCraftCursor(duelFixedLen - 1)
                 setCraftError(null)
               }}
             >
@@ -1137,13 +1221,20 @@ export function MultiplayerHub({
             <button
               type="button"
               className="btn-ghost"
+              disabled={Boolean(me?.craftedReady)}
               onClick={() => {
-                if (craftDraft.length === 0) return
-                const delIdx =
-                  craftCursor < craftDraft.length ? craftCursor : craftDraft.length - 1
-                const next = craftDraft.filter((_, idx) => idx !== delIdx)
-                setCraftDraft(next)
-                setCraftCursor(Math.max(0, Math.min(delIdx, next.length)))
+                if (me?.craftedReady) return
+                const next = padSlots(craftDraft, duelFixedLen)
+                const idx = Math.max(0, Math.min(craftCursor, duelFixedLen - 1))
+                if (next[idx]) {
+                  next[idx] = ''
+                  setCraftDraft(next)
+                } else if (idx > 0) {
+                  next[idx - 1] = ''
+                  setCraftDraft(next)
+                  setCraftCursor(idx - 1)
+                }
+                setCraftError(null)
               }}
             >
               지우기
@@ -1153,15 +1244,19 @@ export function MultiplayerHub({
               className="btn-primary"
               disabled={me?.craftedReady}
               onClick={() => {
+                if (craftSlots.some((t) => !t)) {
+                  setCraftError(`모든 ${duelFixedLen}칸을 채워 주세요.`)
+                  return
+                }
                 if (duelCraftMode === 'classic') {
-                  const check = validateClassicEquation(craftDraft)
+                  const check = validateClassicEquation(craftSlots)
                   if (!check.valid) {
                     setCraftError(check.reason ?? `올바른 ${duelFixedLen}칸 등식을 입력해 주세요.`)
                     return
                   }
                 } else {
                   const hsSubject = duelCraftSubject === 'all' ? 'common-2' : duelCraftSubject
-                  const check = validateHighSchoolSyntax(craftDraft, hsSubject, duelFixedLen)
+                  const check = validateHighSchoolSyntax(craftSlots, hsSubject, duelFixedLen)
                   if (!check.valid) {
                     setCraftError(
                       check.reason ?? `공평한 1:1 대결을 위해 올바른 ${duelFixedLen}칸 수식을 입력해 주세요.`,
@@ -1169,15 +1264,17 @@ export function MultiplayerHub({
                     return
                   }
                 }
-                roomApi.submitCraftedPuzzle(craftDraft, duelCraftMode, duelCraftSubject)
+                roomApi.submitCraftedPuzzle(craftSlots, duelCraftMode, duelCraftSubject)
               }}
             >
               {me?.craftedReady
                 ? '상대 출제 대기 중…'
-                : `출제 완료 (${craftDraft.length}/${duelFixedLen}칸)`}
+                : `출제 완료 (${craftFilledCount}/${duelFixedLen}칸)`}
             </button>
           </div>
         </div>
+          )
+        })()
         )
       ) : room.phase === 'lobby' ? (
         <div className="waiting-room-card">
@@ -1310,14 +1407,6 @@ export function MultiplayerHub({
                   isGrand: false,
                 }
               }
-            } else if (room.format === 'classroom' && me?.solveRank === 1) {
-              winBanner = {
-                key: `p-first-${room.roundId}-${myId}`,
-                badge: '1위 승리',
-                title: '1등으로 정답을 맞혔습니다!',
-                subtitle: `${me.rows.length}회 만에 정답 (+${me.roundScore.toLocaleString()}점)`,
-                isGrand: false,
-              }
             }
 
             return winBanner && dismissedVictoryKey !== winBanner.key ? (
@@ -1332,65 +1421,150 @@ export function MultiplayerHub({
             ) : null
           })()}
 
-          {/* Live participant scoreboard bar for group & 1:1 modes + host simultaneous-turn controls */}
-          {(room.format === 'group' || room.format === 'duel1v1') && (() => {
+          {/* Unified Turn Status Bar across ALL 4 modes + Opponent's Most Recent Completed Turn Answer (tokens + colors) */}
+          {(() => {
             const waitingUnsolved = getWaitingTurnTargets(room)
             const submittedCount = waitingUnsolved.filter((p) =>
               room.turnSubmittedIds.includes(p.playerId),
             ).length
+            const targetSet = new Set(room.turnTargetIds)
+            const activeList = (
+              room.activeParticipantIds.length > 0
+                ? room.activeParticipantIds
+                    .map((id) => room.players[id])
+                    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.role === 'player' && !p.isSeedSlot))
+                : Object.values(room.players).filter((p) => p.role === 'player' && !p.isSeedSlot)
+            ).sort((a, b) => {
+              // In 1 vs N, surface current-turn targets ahead of left/spectating players (P2-3)
+              const aInTarget = targetSet.has(a.playerId) && !a.left ? 1 : 0
+              const bInTarget = targetSet.has(b.playerId) && !b.left ? 1 : 0
+              if (aInTarget !== bInTarget) return bInTarget - aInTarget
+              return b.totalScore - a.totalScore
+            })
+
+            // Show opponent recent answer panel ONLY while playing (so mobile answer reveal stays at top on round end — P2-4)
+            const showOpponentRecent = room.format !== 'classroom' && room.phase === 'playing'
+            const opponents = showOpponentRecent
+              ? activeList.filter((p) => p.playerId !== myId && !p.left)
+              : []
 
             return (
-              <div className="live-peers-bar">
-                <div className="live-peers-list">
-                  {room.phase === 'playing' && (
-                    <span className="peer-pill turn-pill">
-                      <strong>{room.turn}회차 동시 제출</strong>
-                      <span>
-                        {submittedCount}/{waitingUnsolved.length}명
+              <>
+                <div className="live-peers-bar">
+                  <div className="live-peers-list">
+                    {room.phase === 'playing' && (
+                      <span className="peer-pill turn-pill">
+                        <strong>{room.turn}턴 동시 진행</strong>
+                        <span>
+                          {submittedCount}/{waitingUnsolved.length}명 제출
+                        </span>
                       </span>
-                    </span>
-                  )}
-                  {Object.values(room.players)
-                    .filter((p) => p.role === 'player' && !p.isSeedSlot)
-                    .sort((a, b) => b.totalScore - a.totalScore)
-                    .map((p) => {
+                    )}
+                    {(room.format === 'classroom' ? activeList.slice(0, 6) : activeList).map((p) => {
+                      const showSolvedPill = Boolean(p.solvedAt)
                       const submittedThisTurn =
                         room.phase === 'playing' &&
-                        p.solvedAt === null &&
+                        !showSolvedPill &&
+                        !p.left &&
                         room.turnSubmittedIds.includes(p.playerId)
+                      const waitingNextTurn =
+                        room.phase === 'playing' &&
+                        !showSolvedPill &&
+                        !p.left &&
+                        room.turnTargetIds.length > 0 &&
+                        !targetSet.has(p.playerId)
+                      const statusLabel = p.left
+                        ? '퇴장'
+                        : showSolvedPill
+                          ? `정답(${p.rows.length}회)`
+                          : submittedThisTurn
+                            ? '제출 완료'
+                            : waitingNextTurn
+                              ? '다음 턴 합류'
+                              : room.phase === 'playing'
+                                ? p.connected
+                                  ? '입력 중'
+                                  : '오프라인'
+                                : `${p.rows.length}회`
                       return (
                         <span
                           key={p.playerId}
-                          className={`peer-pill ${p.solvedAt ? 'solved' : ''} ${submittedThisTurn ? 'submitted' : ''} ${p.playerId === myId ? 'me' : ''}`}
+                          className={`peer-pill ${showSolvedPill ? 'solved' : ''} ${submittedThisTurn ? 'submitted' : ''} ${p.playerId === myId ? 'me' : ''}`}
                         >
                           <strong>{p.name}</strong>
                           <span>
-                            {p.solvedAt
-                              ? `정답(${p.rows.length}회)`
-                              : submittedThisTurn
-                                ? '제출 완료'
-                                : `${p.rows.length}회`}
-                            , {p.totalScore.toLocaleString()}점
+                            {statusLabel}, {p.totalScore.toLocaleString()}점
                           </span>
                         </span>
                       )
                     })}
+                  </div>
+                  {isHost &&
+                    (room.format === 'group' || room.format === 'duel1v1') &&
+                    room.phase === 'playing' && (
+                      <div className="live-peers-actions">
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm"
+                          onClick={roomApi.forceRevealTurn}
+                        >
+                          현재 턴 마감
+                        </button>
+                        <button type="button" className="btn-warn btn-sm" onClick={roomApi.endRound}>
+                          라운드 마감
+                        </button>
+                      </div>
+                    )}
                 </div>
-                {isHost && room.phase === 'playing' && (
-                  <div className="live-peers-actions">
-                    <button
-                      type="button"
-                      className="btn-ghost btn-sm"
-                      onClick={roomApi.forceRevealTurn}
-                    >
-                      현재 턴 마감
-                    </button>
-                    <button type="button" className="btn-warn btn-sm" onClick={roomApi.endRound}>
-                      라운드 마감
-                    </button>
+
+                {showOpponentRecent && opponents.length > 0 && (
+                  <div className="opponent-recent-bar" aria-label="상대방 직전 턴 최근 답">
+                    {opponents.map((opp) => {
+                      const completedRows = opp.rows.filter(
+                        (r) => r.turn !== undefined && r.turn < room.turn,
+                      )
+                      const latestRow = completedRows[completedRows.length - 1]
+                      return (
+                        <div key={opp.playerId} className="opponent-recent-item">
+                          <div className="opponent-recent-head">
+                            <strong>{opp.name} 최근 답</strong>
+                            <span>
+                              {latestRow
+                                ? `${latestRow.turn ?? completedRows.length}턴 제출`
+                                : room.turn <= 1
+                                  ? '1턴 종료 후 표시'
+                                  : '이전 턴 제출 없음'}
+                            </span>
+                          </div>
+                          {latestRow ? (
+                            <div
+                              className={`opponent-recent-tiles ${latestRow.signals.length >= 11 ? 'signal-grid-dense' : ''}`}
+                              style={{ ['--cols' as string]: latestRow.signals.length }}
+                            >
+                              {latestRow.signals.map((sig, idx) => (
+                                <SignalTile
+                                  key={idx}
+                                  index={idx}
+                                  token={latestRow.tokens?.[idx]}
+                                  signal={sig}
+                                  compact
+                                  hiddenToken={!latestRow.tokens}
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="opponent-recent-empty">
+                              {room.turnSubmittedIds.includes(opp.playerId)
+                                ? `${room.turn}턴 제출 완료 (턴 마감 후 공개)`
+                                : `${room.turn}턴 입력 대기 중…`}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
-              </div>
+              </>
             )
           })()}
 
@@ -1399,13 +1573,19 @@ export function MultiplayerHub({
             const submittedCount = waitingUnsolved.filter((p) =>
               room.turnSubmittedIds.includes(p.playerId),
             ).length
+            const waitingForNextRound =
+              room.phase === 'playing' &&
+              Boolean(me && !me.solvedAt) &&
+              room.activeParticipantIds.length > 0 &&
+              !room.activeParticipantIds.includes(myId)
             const waitingForNextTurn =
               room.phase === 'playing' &&
               Boolean(me && !me.solvedAt) &&
+              !waitingForNextRound &&
               room.turnTargetIds.length > 0 &&
               !room.turnTargetIds.includes(myId)
             const solvedWaitingTurnClose =
-              room.phase === 'playing' && Boolean(me?.solvedAt) && room.format !== 'classroom'
+              room.phase === 'playing' && (Boolean(me?.solvedAt) || mySolvedThisTurn)
             const isDrawResult =
               (room.phase === 'round-result' || room.phase === 'finished') &&
               room.roundOutcome === 'draw'
@@ -1417,43 +1597,46 @@ export function MultiplayerHub({
               .join(', ')
             const unlimitedHint =
               room.settings.timeLimitSec === 0
-                ? ' (무제한 모드: 이탈하지 않은 미제출자는 방장이 현재 턴 마감으로 넘길 수 있습니다)'
+                ? ' (무제한 모드: 방장이 현재 턴 마감으로 넘길 수 있습니다)'
                 : ''
+            // Priority: submitting > solved waiting > locked > submissionNotice (never masked by timeout banner! P2-1) > waiting next round/turn > timeout notice
             const waitingBanner = mySubmitting
-              ? `${room.turn}회차 제출 전송 중… 호스트 응답을 확인하고 있습니다.`
+              ? `${room.turn}턴 제출 전송 중… 호스트 응답을 확인하고 있습니다.`
               : solvedWaitingTurnClose
-                ? `정답입니다! 이번 ${room.turn}회차에 다른 참가자가 제출을 마칠 때까지 기다리는 중… (동시 정답 시 무승부 재대결)`
+                ? room.format === 'classroom'
+                  ? me?.solvedAt
+                    ? `정답입니다! (${me.solveRank}등, +${me.roundScore}점) 다른 참가자들의 풀이를 기다리는 중…`
+                    : `정답입니다! 이번 ${room.turn}턴이 끝나면 순위와 점수가 공개됩니다. (${submittedCount}/${waitingUnsolved.length}명 제출)`
+                  : `정답입니다! 이번 ${room.turn}턴이 끝날 때까지 기다리는 중… (같은 턴 동시 정답 시 무승부 재대결)`
                 : room.phase === 'playing' && myTurnLocked
-                  ? `${room.turn}회차 제출 완료! 위 신호등 결과를 확인하며 다른 참가자를 기다리는 중… (${submittedCount}/${waitingUnsolved.length}명 제출)${unlimitedHint}`
-                  : waitingForNextTurn
-                    ? `진행 중인 ${room.turn}회차가 끝나면 다음 턴부터 바로 참여할 수 있습니다.`
-                    : roomApi.submissionNotice
-                      ? roomApi.submissionNotice
-                      : null
+                  ? `${room.turn}턴 제출 완료! 위 신호등 결과를 확인하며 다른 참가자를 기다리는 중… (${submittedCount}/${waitingUnsolved.length}명 제출)${unlimitedHint}`
+                  : roomApi.submissionNotice
+                    ? roomApi.submissionNotice
+                    : waitingForNextRound
+                      ? '현재 라운드가 이미 진행 중입니다. 다음 라운드부터 참여할 수 있습니다.'
+                      : waitingForNextTurn
+                        ? `진행 중인 ${room.turn}턴이 끝나면 다음 턴부터 바로 참여할 수 있습니다.`
+                        : room.phase === 'playing' && room.lastTurnClosedByTimeout
+                          ? `이전 턴 시간이 종료되어 ${room.turn}턴이 시작되었습니다!`
+                          : null
 
             const revealTitle = isDrawResult
               ? '무승부! 재대결이 필요합니다'
-              : room.phase === 'playing' && me?.solvedAt
-                ? room.format === 'classroom'
-                  ? `${me.solveRank}등으로 정답입니다!`
-                  : '정답입니다! 턴 종료 대기 중'
-                : isRoundOver
-                  ? iWonRound
-                    ? room.format === 'classroom' && me?.solveRank
-                      ? `${me.solveRank}등으로 정답 (+${me.roundScore}점)`
-                      : '승리했습니다!'
-                    : room.format === 'classroom' && me?.solvedAt && me.solveRank
-                      ? `${me.solveRank}등으로 정답 (+${me.roundScore}점)`
-                      : room.roundOutcome === 'win' && winnerIds[0]
-                        ? `${room.players[winnerIds[0]]?.name ?? '상대방'} 승리!`
-                        : '라운드가 종료되었습니다'
-                  : null
+              : isRoundOver
+                ? iWonRound
+                  ? room.format === 'classroom' && me?.solveRank
+                    ? `${me.solveRank}등으로 정답 (+${me.roundScore}점)`
+                    : '승리했습니다!'
+                  : room.format === 'classroom' && me?.solvedAt && me.solveRank
+                    ? `${me.solveRank}등으로 정답 (+${me.roundScore}점)`
+                    : room.roundOutcome === 'win' && winnerIds[0]
+                      ? `${room.players[winnerIds[0]]?.name ?? '상대방'} 승리!`
+                      : '라운드가 종료되었습니다'
+                : null
 
             const revealSubtitle = isDrawResult
               ? `같은 ${room.turn}턴에 ${tiedNames || '복수 참가자'}님이 동시에 정답을 맞혀 무승부입니다. 새 문제로 재대결하세요!`
-              : solvedWaitingTurnClose
-                ? '같은 턴에 상대방도 맞히면 무승부로 재대결합니다.'
-                : null
+              : null
 
             return (
               <PlayBoard
@@ -1464,15 +1647,17 @@ export function MultiplayerHub({
                 turnLocked={myTurnLocked}
                 unlimitedTime={room.settings.timeLimitSec === 0}
                 recoveredDraft={roomApi.recoveredDraft}
-                disabled={room.phase !== 'playing' || waitingForNextTurn}
+                disabled={room.phase !== 'playing' || waitingForNextTurn || waitingForNextRound}
                 endsAt={room.endsAt}
+                clockOffsetMs={clockOffsetMs}
+                deferRevealUntilRoundEnd={room.phase === 'playing'}
                 revealedAnswer={activeRevealedAnswer}
                 revealTitle={revealTitle}
                 revealSubtitle={revealSubtitle}
                 revealTone={
                   isDrawResult
                     ? 'draw'
-                    : iWonRound || (room.format === 'classroom' && Boolean(me?.solvedAt)) || (room.phase === 'playing' && Boolean(me?.solvedAt))
+                    : iWonRound || (room.format === 'classroom' && Boolean(me?.solvedAt))
                       ? 'win'
                       : 'neutral'
                 }
@@ -1502,15 +1687,13 @@ export function MultiplayerHub({
                         : '다음 판 시작 →'
                 }
                 statusBanner={
-                  room.format === 'classroom' && me?.solvedAt
-                    ? `축하합니다! ${me.solveRank}등으로 정답 (+${me.roundScore}점, 누적 ${me.totalScore}점)`
-                    : waitingBanner
-                      ? waitingBanner
-                      : isDrawResult
-                        ? '같은 턴에 동시 정답으로 비겼습니다. 재대결을 진행해 주세요.'
-                        : room.phase === 'round-result' || room.phase === 'finished'
-                          ? '라운드가 종료되었습니다. 정답과 해설을 확인하세요.'
-                          : null
+                  waitingBanner
+                    ? waitingBanner
+                    : isDrawResult
+                      ? '같은 턴에 동시 정답으로 비겼습니다. 재대결을 진행해 주세요.'
+                      : isRoundOver
+                        ? '라운드가 종료되었습니다. 정답과 해설을 확인하세요.'
+                        : null
                 }
               />
             )

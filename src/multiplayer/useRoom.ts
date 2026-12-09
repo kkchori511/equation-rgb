@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GameMode, GuessRow, Puzzle, SubjectId } from '../engine/types'
-import { connectRoomTransport, type RoomTransport, type TransportKind } from '../net/transport'
+import {
+  connectRoomTransport,
+  type PrivateTurnResult,
+  type RoomTransport,
+  type TransportKind,
+} from '../net/transport'
 import { normalizeRoomState } from './normalize'
 import {
   generateTournamentBracket,
@@ -51,7 +56,7 @@ export interface UseRoomReturn {
   submissionNotice: string | null
   /** Draft restored automatically if an in-flight guess was not accepted in the turn */
   recoveredDraft: RecoveredDraft | null
-  /** Local player's own guess rows (always includes own typed tokens so player sees what they submitted) */
+  /** Local player's own guess rows (committed rows + immediate private current-turn result) */
   myOwnRows: GuessRow[]
   /** Tokens currently in-flight over the network before host returns immediate graded signals */
   myPendingTokens: string[] | null
@@ -59,6 +64,10 @@ export interface UseRoomReturn {
   mySubmitting: boolean
   /** True when the player has already been confirmed for the current turn and must wait for others before next input */
   myTurnLocked: boolean
+  /** True when the local player has already solved in the current in-progress turn (private until turn closes!) */
+  mySolvedThisTurn: boolean
+  /** Clock offset in ms (syncedNow - localNow) for synchronized countdown across devices */
+  clockOffsetMs: number
   createRoom: (opts: {
     roomCode: string
     format: MultiFormat
@@ -141,6 +150,8 @@ export function useRoom(): UseRoomReturn {
   const [error, setError] = useState<string | null>(null)
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null)
   const [recoveredDraft, setRecoveredDraft] = useState<RecoveredDraft | null>(null)
+  const [clockOffsetMs, setClockOffsetMs] = useState<number>(0)
+  const clockOffsetRef = useRef<number>(0)
 
   /** Local map of roundId -> (reqId | `turn:${n}`) -> local player's own submitted tokens */
   const [myTokensByReq, setMyTokensByReq] = useState<Record<string, Record<string, string[]>>>(() =>
@@ -148,6 +159,8 @@ export function useRoom(): UseRoomReturn {
   )
   const [inFlight, setInFlight] = useState<InFlightSubmission | null>(null)
   const inFlightRef = useRef<InFlightSubmission | null>(null)
+  /** Private immediate signal result for the current in-progress turn (never leaked to other players!) */
+  const [privateTurnResult, setPrivateTurnResult] = useState<PrivateTurnResult | null>(null)
 
   const transportRef = useRef<RoomTransport | null>(null)
   const roomRef = useRef<RoomState | null>(null)
@@ -161,6 +174,26 @@ export function useRoom(): UseRoomReturn {
     setInFlight(next)
   }, [])
 
+  /** Authoritative synced current timestamp: Firebase server time axis on RTDB, host clock on LAN/local */
+  const getSyncedNow = useCallback((): number => {
+    const tr = transportRef.current
+    if (tr?.kind === 'firebase-rtdb' && tr.getServerOffsetMs) {
+      return Date.now() + tr.getServerOffsetMs()
+    }
+    return Date.now() + clockOffsetRef.current
+  }, [])
+
+  const deliverPrivateResult = useCallback(
+    (targetPlayerId: string, result: PrivateTurnResult) => {
+      if (targetPlayerId === myId) {
+        setPrivateTurnResult(result)
+      } else {
+        transportRef.current?.sendPrivateResult?.(targetPlayerId, result)
+      }
+    },
+    [myId],
+  )
+
   useEffect(() => {
     roomRef.current = room
   }, [room])
@@ -169,16 +202,57 @@ export function useRoom(): UseRoomReturn {
     roleRef.current = myRole
   }, [myRole])
 
-  // Reconcile local in-flight submission against authoritative host state updates
+  // Sync Firebase `.info/serverTimeOffset` into React state so countdown clocks share the exact server time axis (P1-2)
+  useEffect(() => {
+    if (transportKind !== 'firebase-rtdb') return
+    const syncFb = () => {
+      const off = transportRef.current?.getServerOffsetMs?.() ?? 0
+      if (off !== clockOffsetRef.current) {
+        clockOffsetRef.current = off
+        setClockOffsetMs(off)
+      }
+    }
+    syncFb()
+    const id = window.setInterval(syncFb, 2000)
+    return () => window.clearInterval(id)
+  }, [transportKind])
+
+  // Round-trip clock_ping on LAN/local clients (immune to stale snapshot cache age — P1-2!)
+  useEffect(() => {
+    if (!room || room.hostId === myId || transportKind === 'firebase-rtdb') return
+    const sendPing = () => {
+      transportRef.current?.sendAction('clock_ping', { playerId: myId, t0: Date.now() })
+    }
+    sendPing()
+    const id = window.setInterval(sendPing, 30_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sendPing()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [myId, room?.hostId, room?.roomCode, transportKind])
+
+  // Reconcile local in-flight submission against authoritative host state & private immediate result
   useEffect(() => {
     const pending = inFlightRef.current
     if (!room || !pending) return
 
     const me = room.players[myId]
     const confirmedInRows = Boolean(me?.rows.some((r) => r.reqId === pending.reqId))
+    const confirmedPrivately = Boolean(
+      privateTurnResult &&
+        privateTurnResult.reqId === pending.reqId &&
+        privateTurnResult.roundId === pending.roundId,
+    )
+    const confirmedInTurn =
+      room.roundId === pending.roundId &&
+      room.turn === pending.turn &&
+      room.turnSubmittedIds.includes(myId)
 
-    if (confirmedInRows) {
-      // Immediately accepted & graded! Clear in-flight spinner; myOwnRows now displays the signals
+    if (confirmedInRows || confirmedPrivately || confirmedInTurn) {
       updateInFlight(null)
       setSubmissionNotice(null)
       setRecoveredDraft(null)
@@ -205,7 +279,7 @@ export function useRoom(): UseRoomReturn {
         '이전 턴이 먼저 마감되어 제출이 반영되지 않았습니다. 수식을 확인한 뒤 다시 제출해 주세요.',
       )
     }
-  }, [myId, room, updateInFlight])
+  }, [myId, privateTurnResult, room, updateInFlight])
 
   // Auto-retry and timeout-recover in-flight client submission (prevents permanent lock in unlimited mode on packet loss)
   useEffect(() => {
@@ -237,10 +311,11 @@ export function useRoom(): UseRoomReturn {
     }
   }, [inFlight, myId, room, updateInFlight])
 
-  // Clear stale notices when a new round starts
+  // Clear stale notices & private result when a new round starts
   useEffect(() => {
     setSubmissionNotice(null)
     setRecoveredDraft(null)
+    setPrivateTurnResult(null)
   }, [room?.roundId])
 
   const cleanup = useCallback(() => {
@@ -253,18 +328,32 @@ export function useRoom(): UseRoomReturn {
 
   const sanitizeForBroadcast = useCallback((state: RoomState): RoomState => {
     const roundEnded = state.phase === 'round-result' || state.phase === 'finished'
+    const isHeadToHead = state.format !== 'classroom'
     const players: Record<string, PlayerProgress> = {}
     for (const [id, p] of Object.entries(state.players)) {
       const fullRows = vaultRef.current.hostFullRows[id] ?? []
+      // Find index of the single latest completed prior non-solved row for minimal head-to-head broadcast (P2-4)
+      let latestCompletedIdx = -1
+      if (!roundEnded && isHeadToHead) {
+        for (let i = fullRows.length - 1; i >= 0; i--) {
+          const r = fullRows[i]
+          const solved = r.signals.length > 0 && r.signals.every((s) => s === 'green')
+          if (!solved && r.turn !== undefined && r.turn < state.turn) {
+            latestCompletedIdx = i
+            break
+          }
+        }
+      }
       players[id] = {
         ...p,
-        rows: fullRows.map((r) => {
+        rows: fullRows.map((r, idx) => {
           const isSolvedRow = r.signals.length > 0 && r.signals.every((s) => s === 'green')
           const isCompletedPriorTurn = r.turn !== undefined && r.turn < state.turn
-          // P0 protection: NEVER broadcast solved tokens or current-turn tokens while playing!
           const canRevealTokens =
             roundEnded ||
-            (state.broadcasterRevealTokens && !isSolvedRow && isCompletedPriorTurn)
+            (!isSolvedRow &&
+              isCompletedPriorTurn &&
+              (state.broadcasterRevealTokens || (isHeadToHead && idx === latestCompletedIdx)))
           return {
             ...(r.reqId ? { reqId: r.reqId } : {}),
             ...(r.turn !== undefined ? { turn: r.turn } : {}),
@@ -297,31 +386,54 @@ export function useRoom(): UseRoomReturn {
       const next: RoomState = {
         ...mutated,
         version: prev.version + 1,
-        updatedAt: Date.now(),
+        updatedAt: getSyncedNow(),
       }
       publishHostState(next)
     },
-    [myId, publishHostState],
+    [getSyncedNow, myId, publishHostState],
   )
 
-  // Authoritative host PER-TURN deadline watcher: advances/closes the current turn when endsAt is reached
+  // Authoritative host PER-TURN deadline watcher (setTimeout + 1s interval fallback against throttled tabs)
   useEffect(() => {
     if (!room || room.hostId !== myId || room.phase !== 'playing' || !room.endsAt) return
-    const msLeft = room.endsAt - Date.now()
     const finalizeTurnTimeout = () => {
       applyHostMutation((prev) => {
-        const now = Date.now()
+        const now = getSyncedNow()
         if (prev.phase !== 'playing' || !prev.endsAt || now < prev.endsAt) return prev
         return closeTurnTransition(prev, vaultRef.current, { now, timedOut: true })
       })
     }
+    const msLeft = room.endsAt - getSyncedNow()
     if (msLeft <= 0) {
       finalizeTurnTimeout()
       return
     }
     const timer = window.setTimeout(finalizeTurnTimeout, msLeft + 50)
-    return () => window.clearTimeout(timer)
-  }, [applyHostMutation, myId, room])
+    const poll = window.setInterval(finalizeTurnTimeout, 1000)
+    return () => {
+      window.clearTimeout(timer)
+      window.clearInterval(poll)
+    }
+  }, [applyHostMutation, getSyncedNow, myId, room])
+
+  // Client safety ping: if host tab was backgrounded past endsAt, nudge host with exact roundId & turn (P2-6)
+  useEffect(() => {
+    if (!room || room.hostId === myId || room.phase !== 'playing' || !room.endsAt) return
+    const targetEndsAt = room.endsAt
+    const targetRoundId = room.roundId
+    const targetTurn = room.turn
+    const check = () => {
+      if (getSyncedNow() >= targetEndsAt + 1500) {
+        transportRef.current?.sendAction('turn_timeout_check', {
+          playerId: myId,
+          roundId: targetRoundId,
+          turn: targetTurn,
+        })
+      }
+    }
+    const id = window.setInterval(check, 2500)
+    return () => window.clearInterval(id)
+  }, [getSyncedNow, myId, room])
 
   const attachListeners = useCallback(
     (tr: RoomTransport, isHost: boolean) => {
@@ -338,6 +450,21 @@ export function useRoom(): UseRoomReturn {
           setConnecting(false)
           setError(null)
         })
+
+        // Private immediate signal result listener (only receives messages addressed to myId!)
+        tr.onPrivateResult?.((res) => {
+          setPrivateTurnResult(res)
+        })
+
+        // Round-trip clock sync response for LAN/local transports (P1-2)
+        tr.onClockPong?.(({ t0, hostNow }) => {
+          const t1 = Date.now()
+          const rtt = Math.max(0, t1 - t0)
+          if (rtt > 5000) return // ignore severely delayed outliers
+          const estimatedOffset = Math.round(hostNow - (t0 + rtt / 2))
+          clockOffsetRef.current = estimatedOffset
+          setClockOffsetMs(estimatedOffset)
+        })
         return
       }
 
@@ -353,7 +480,6 @@ export function useRoom(): UseRoomReturn {
           if (!playerId || playerId !== msg.senderId) return
           applyHostMutation((prev) => {
             const existing = prev.players[playerId]
-            // Enforce 2~4 player cap on group mode (5th+ newcomers join as spectator/broadcaster)
             const activeGroupCount = Object.values(prev.players).filter(
               (p) => p.role === 'player' && !p.isSeedSlot && !p.left,
             ).length
@@ -380,7 +506,6 @@ export function useRoom(): UseRoomReturn {
                   },
             }
 
-            // In tournament mode, auto-match incoming player to an unassigned seed slot with matching name or team
             if (prev.format === 'tournament' && resolvedRole === 'player') {
               const alreadyAssigned = Object.values(nextPlayers).some(
                 (slot) => slot.isSeedSlot && slot.assignedPlayerId === playerId,
@@ -400,15 +525,17 @@ export function useRoom(): UseRoomReturn {
               }
             }
 
-            // Late joiners in classroom & group modes join activeParticipantIds;
-            // if nobody has submitted in the current turn yet (or turn had 0 targets), include them right away;
-            // otherwise they enter cleanly on the next turn.
+            // Late joiners in classroom & group modes:
+            // In classroom, once a prior turn has already locked roundParticipantCount (> 0), late joiners wait for next round (P1-4).
             let nextActiveIds = prev.activeParticipantIds
             let nextTurnTargets = prev.turnTargetIds
+            const classroomScoreLocked =
+              prev.format === 'classroom' && (prev.roundParticipantCount ?? 0) > 0
             if (
               resolvedRole === 'player' &&
               prev.phase === 'playing' &&
-              (prev.format === 'classroom' || prev.format === 'group')
+              (prev.format === 'classroom' || prev.format === 'group') &&
+              !classroomScoreLocked
             ) {
               if (!nextActiveIds.includes(playerId)) {
                 nextActiveIds = [...nextActiveIds, playerId]
@@ -431,9 +558,24 @@ export function useRoom(): UseRoomReturn {
         } else if (msg.type === 'leave_room') {
           const { playerId } = msg.payload as { playerId: string }
           if (!playerId || playerId !== msg.senderId) return
-          applyHostMutation((prev) => handleLeaveTransition(prev, vaultRef.current, playerId))
+          applyHostMutation((prev) =>
+            handleLeaveTransition(prev, vaultRef.current, playerId, getSyncedNow()),
+          )
         } else if (msg.type === 'request_sync') {
           if (roomRef.current) tr.publishState(roomRef.current)
+        } else if (msg.type === 'clock_ping') {
+          const { playerId, t0 } = msg.payload as { playerId: string; t0: number }
+          if (!playerId || playerId !== msg.senderId || typeof t0 !== 'number') return
+          tr.sendClockPong?.(playerId, { t0, hostNow: getSyncedNow() })
+        } else if (msg.type === 'turn_timeout_check') {
+          const { roundId, turn } = (msg.payload as { roundId?: string; turn?: number }) ?? {}
+          applyHostMutation((prev) => {
+            const now = getSyncedNow()
+            if (prev.phase !== 'playing' || !prev.endsAt || now < prev.endsAt) return prev
+            if (roundId && roundId !== prev.roundId) return prev
+            if (typeof turn === 'number' && turn !== prev.turn) return prev
+            return closeTurnTransition(prev, vaultRef.current, { now, timedOut: true })
+          })
         } else if (msg.type === 'submit_guess') {
           const { playerId, roundId, reqId, tokens, turn } = msg.payload as {
             playerId: string
@@ -450,6 +592,8 @@ export function useRoom(): UseRoomReturn {
               reqId,
               tokens,
               submittedTurn: turn,
+              now: getSyncedNow(),
+              onPrivateResult: deliverPrivateResult,
             }),
           )
         } else if (msg.type === 'submit_craft') {
@@ -468,17 +612,19 @@ export function useRoom(): UseRoomReturn {
               tokens,
               mode,
               subject,
+              now: getSyncedNow(),
             }),
           )
         }
       })
 
-      // Presence listener (Firebase RTDB, LAN WS relay, and local BroadcastChannel)
       tr.onPresence?.((presenceMap) => {
-        applyHostMutation((prev) => handlePresenceTransition(prev, vaultRef.current, presenceMap))
+        applyHostMutation((prev) =>
+          handlePresenceTransition(prev, vaultRef.current, presenceMap, getSyncedNow()),
+        )
       })
     },
-    [applyHostMutation],
+    [applyHostMutation, deliverPrivateResult, getSyncedNow],
   )
 
   const createRoom = useCallback<UseRoomReturn['createRoom']>(
@@ -497,6 +643,9 @@ export function useRoom(): UseRoomReturn {
       setError(null)
       setSubmissionNotice(null)
       setRecoveredDraft(null)
+      setPrivateTurnResult(null)
+      clockOffsetRef.current = 0
+      setClockOffsetMs(0)
       updateInFlight(null)
       setMyTokensByReq(loadSavedTokensByReq())
       vaultRef.current = createEmptyHostVault()
@@ -554,14 +703,16 @@ export function useRoom(): UseRoomReturn {
           format,
           hostId: myId,
           version: 1,
-          protocolVersion: 3,
+          protocolVersion: 4,
           phase: 'lobby',
           round: 0,
           roundId: 'lobby',
           turn: 0,
           turnTargetIds: [],
           turnSubmittedIds: [],
+          roundParticipantCount: 0,
           consecutiveEmptyTurns: 0,
+          lastTurnClosedByTimeout: false,
           roundOutcome: null,
           roundWinnerIds: [],
           settings,
@@ -575,7 +726,7 @@ export function useRoom(): UseRoomReturn {
           bracket,
           duelPublicPuzzles: {},
           duelRevealedAnswers: {},
-          updatedAt: Date.now(),
+          updatedAt: getSyncedNow(),
         }
 
         attachListeners(tr, true)
@@ -588,7 +739,7 @@ export function useRoom(): UseRoomReturn {
         setConnecting(false)
       }
     },
-    [attachListeners, cleanup, myId, publishHostState, updateInFlight],
+    [attachListeners, cleanup, getSyncedNow, myId, publishHostState, updateInFlight],
   )
 
   const joinRoom = useCallback<UseRoomReturn['joinRoom']>(
@@ -599,6 +750,9 @@ export function useRoom(): UseRoomReturn {
       setError(null)
       setSubmissionNotice(null)
       setRecoveredDraft(null)
+      setPrivateTurnResult(null)
+      clockOffsetRef.current = 0
+      setClockOffsetMs(0)
       updateInFlight(null)
       setMyTokensByReq(loadSavedTokensByReq())
 
@@ -670,6 +824,9 @@ export function useRoom(): UseRoomReturn {
     setError(null)
     setSubmissionNotice(null)
     setRecoveredDraft(null)
+    setPrivateTurnResult(null)
+    clockOffsetRef.current = 0
+    setClockOffsetMs(0)
     updateInFlight(null)
   }, [cleanup, myId, updateInFlight])
 
@@ -692,39 +849,46 @@ export function useRoom(): UseRoomReturn {
 
   const startRound = useCallback(
     (puzzle: Puzzle) => {
-      applyHostMutation((prev) => startRoundTransition(prev, vaultRef.current, puzzle))
+      applyHostMutation((prev) =>
+        startRoundTransition(prev, vaultRef.current, puzzle, getSyncedNow()),
+      )
     },
-    [applyHostMutation],
+    [applyHostMutation, getSyncedNow],
   )
 
   const endRound = useCallback(() => {
     applyHostMutation((prev) => {
       const vault = vaultRef.current
-      if (prev.phase === 'playing' && prev.format !== 'classroom') {
-        const closed = closeTurnTransition(prev, vault, { now: Date.now(), timedOut: false })
+      if (prev.phase === 'playing' && Object.keys(vault.pendingTurnRows).length > 0) {
+        const closed = closeTurnTransition(prev, vault, { now: getSyncedNow(), timedOut: false })
         if (closed.phase !== 'playing') return closed
+        const firstAfter = findScopedFirstSolver(closed)
+        return buildRoundEndState(closed, vault.secretPuzzle, vault.secretDuelPuzzles, {
+          outcome: firstAfter ? 'win' : 'manual-end',
+          winnerIds: firstAfter ? [firstAfter.playerId] : [],
+        })
       }
-      // Scope rank-1 lookup strictly to current round/match participants (never leak previous tournament match winner!)
       const first = findScopedFirstSolver(prev)
       return buildRoundEndState(prev, vault.secretPuzzle, vault.secretDuelPuzzles, {
         outcome: first ? 'win' : 'manual-end',
         winnerIds: first ? [first.playerId] : [],
       })
     })
-  }, [applyHostMutation])
+  }, [applyHostMutation, getSyncedNow])
 
   const forceRevealTurn = useCallback(() => {
     applyHostMutation((prev) => {
       if (prev.phase !== 'playing') return prev
-      return closeTurnTransition(prev, vaultRef.current, { now: Date.now(), timedOut: false })
+      return closeTurnTransition(prev, vaultRef.current, { now: getSyncedNow(), timedOut: false })
     })
-  }, [applyHostMutation])
+  }, [applyHostMutation, getSyncedNow])
 
   const returnToLobby = useCallback(() => {
     applyHostMutation((prev) => {
       vaultRef.current.secretPuzzle = null
       vaultRef.current.secretDuelPuzzles = {}
       vaultRef.current.secretDuelCrafts = {}
+      vaultRef.current.pendingTurnRows = {}
       const nextPlayers: Record<string, PlayerProgress> = {}
       for (const [id, p] of Object.entries(prev.players)) {
         nextPlayers[id] = { ...p, craftedReady: false }
@@ -737,6 +901,7 @@ export function useRoom(): UseRoomReturn {
         turnSubmittedIds: [],
         activeParticipantIds: [],
         endsAt: null,
+        lastTurnClosedByTimeout: false,
         roundOutcome: null,
         roundWinnerIds: [],
         players: nextPlayers,
@@ -747,11 +912,9 @@ export function useRoom(): UseRoomReturn {
   const assignTournamentSlot = useCallback(
     (seedSlotId: string, realPlayerId: string | null) => {
       applyHostMutation((prev) => {
-        // Lock slot assignments while a match is actively playing
         if (prev.phase === 'playing') return prev
         const slot = prev.players[seedSlotId]
         if (!slot || !slot.isSeedSlot) return prev
-        // Ensure a real player can never be assigned to two tournament slots at once
         const nextPlayers: Record<string, PlayerProgress> = { ...prev.players }
         if (realPlayerId) {
           for (const [id, p] of Object.entries(nextPlayers)) {
@@ -773,19 +936,19 @@ export function useRoom(): UseRoomReturn {
   const startTournamentMatch = useCallback(
     (matchId: string, puzzle: Puzzle) => {
       applyHostMutation((prev) =>
-        startTournamentMatchTransition(prev, vaultRef.current, matchId, puzzle),
+        startTournamentMatchTransition(prev, vaultRef.current, matchId, puzzle, getSyncedNow()),
       )
     },
-    [applyHostMutation],
+    [applyHostMutation, getSyncedNow],
   )
 
   const rematchTournamentMatch = useCallback(
     (matchId: string, puzzle: Puzzle) => {
       applyHostMutation((prev) =>
-        rematchTournamentMatchTransition(prev, vaultRef.current, matchId, puzzle),
+        rematchTournamentMatchTransition(prev, vaultRef.current, matchId, puzzle, getSyncedNow()),
       )
     },
-    [applyHostMutation],
+    [applyHostMutation, getSyncedNow],
   )
 
   const forceMatchWinner = useCallback(
@@ -798,8 +961,10 @@ export function useRoom(): UseRoomReturn {
   )
 
   const startDuelCrafting = useCallback(() => {
-    applyHostMutation((prev) => startDuelCraftingTransition(prev, vaultRef.current))
-  }, [applyHostMutation])
+    applyHostMutation((prev) =>
+      startDuelCraftingTransition(prev, vaultRef.current, getSyncedNow()),
+    )
+  }, [applyHostMutation, getSyncedNow])
 
   const submitGuess = useCallback(
     (tokens: string[]) => {
@@ -826,7 +991,6 @@ export function useRoom(): UseRoomReturn {
       setRecoveredDraft(null)
       updateInFlight({ roundId, turn, reqId, tokens: submittedCopy })
 
-      // Persist own tokens keyed by reqId (and by turn for reload recovery)
       setMyTokensByReq((m) => {
         const roundMap = {
           ...(m[roundId] ?? {}),
@@ -846,6 +1010,8 @@ export function useRoom(): UseRoomReturn {
             reqId,
             tokens: submittedCopy,
             submittedTurn: turn,
+            now: getSyncedNow(),
+            onPrivateResult: deliverPrivateResult,
           }),
         )
       } else {
@@ -858,7 +1024,7 @@ export function useRoom(): UseRoomReturn {
         })
       }
     },
-    [applyHostMutation, myId, updateInFlight],
+    [applyHostMutation, deliverPrivateResult, getSyncedNow, myId, updateInFlight],
   )
 
   const submitCraftedPuzzle = useCallback(
@@ -875,6 +1041,7 @@ export function useRoom(): UseRoomReturn {
             tokens,
             mode,
             subject,
+            now: getSyncedNow(),
           }),
         )
       } else {
@@ -887,16 +1054,27 @@ export function useRoom(): UseRoomReturn {
         })
       }
     },
-    [applyHostMutation, myId],
+    [applyHostMutation, getSyncedNow, myId],
   )
 
-  // Merge server signals with local player's own typed tokens matched strictly by reqId (fallback turn)
+  // Active private result for the current in-progress turn (if not yet committed into room.players[myId].rows)
+  const activePrivateRow: PrivateTurnResult | null = (() => {
+    if (!room || room.phase !== 'playing' || !privateTurnResult) return null
+    if (privateTurnResult.roundId !== room.roundId || privateTurnResult.turn !== room.turn) {
+      return null
+    }
+    const me = room.players[myId]
+    if (me?.rows.some((r) => r.reqId === privateTurnResult.reqId)) return null
+    return privateTurnResult
+  })()
+
+  // Merge committed server rows + immediate private current-turn row so local player sees own signals right away!
   const myOwnRows: GuessRow[] = (() => {
     if (!room) return []
     const me = room.players[myId]
     if (!me) return []
     const roundMap = myTokensByReq[room.roundId] ?? {}
-    return me.rows.map((r) => ({
+    const committed: GuessRow[] = me.rows.map((r) => ({
       tokens:
         r.tokens ??
         (r.reqId ? roundMap[r.reqId] : undefined) ??
@@ -906,14 +1084,27 @@ export function useRoom(): UseRoomReturn {
       isSolved: r.signals.every((s) => s === 'green'),
       submittedAt: r.submittedAt,
     }))
+    if (activePrivateRow) {
+      committed.push({
+        tokens:
+          roundMap[activePrivateRow.reqId] ??
+          roundMap[`turn:${activePrivateRow.turn}`] ??
+          new Array<string>(activePrivateRow.signals.length).fill('?'),
+        signals: activePrivateRow.signals,
+        isSolved: activePrivateRow.isSolved,
+        submittedAt: activePrivateRow.submittedAt,
+      })
+    }
+    return committed
   })()
 
-  // Pending row only shows briefly while the guess is in-flight over the network;
-  // once host returns the graded row, myOwnRows immediately displays the green/yellow/red signals!
+  const mySolvedThisTurn = Boolean(activePrivateRow?.isSolved)
+
+  // Pending dashed row only displays briefly while the submission is in-flight before private/public confirmation
   const myPendingTokens: string[] | null = (() => {
     if (!room || room.phase !== 'playing') return null
     const me = room.players[myId]
-    if (!me || me.solvedAt !== null) return null
+    if (!me || me.solvedAt !== null || activePrivateRow) return null
     if (
       inFlight &&
       inFlight.roundId === room.roundId &&
@@ -927,12 +1118,11 @@ export function useRoom(): UseRoomReturn {
 
   const mySubmitting = Boolean(myPendingTokens)
 
-  // Strict turn lock: once confirmed in turnSubmittedIds (or in-flight), lock input until next turn!
   const myTurnLocked = Boolean(
     room &&
       room.phase === 'playing' &&
       !room.players[myId]?.solvedAt &&
-      (room.turnSubmittedIds.includes(myId) || mySubmitting),
+      (room.turnSubmittedIds.includes(myId) || mySubmitting || Boolean(activePrivateRow)),
   )
 
   return {
@@ -949,6 +1139,8 @@ export function useRoom(): UseRoomReturn {
     myPendingTokens,
     mySubmitting,
     myTurnLocked,
+    mySolvedThisTurn,
+    clockOffsetMs,
     createRoom,
     joinRoom,
     leaveRoom,

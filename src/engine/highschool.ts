@@ -547,6 +547,27 @@ export function validateHighSchoolSyntax(
     }
   }
 
+  // Reject pure-constant false equations (e.g., 1+2+3=123) when all sides are purely numeric
+  if (tokens.includes('=') && !tokens.includes('<') && !tokens.includes('>') && !tokens.includes('~')) {
+    const sides: string[][] = []
+    let start = 0
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i] === '=') {
+        sides.push(tokens.slice(start, i))
+        start = i + 1
+      }
+    }
+    sides.push(tokens.slice(start))
+    const evaluated = sides.map((s) => evalSimpleNumeric(s))
+    if (evaluated.every((v): v is number => v !== null && Number.isFinite(v))) {
+      for (let i = 1; i < evaluated.length; i++) {
+        if (Math.abs(evaluated[0] - evaluated[i]) > 1e-9) {
+          return { valid: false, reason: '상수 등식의 양변 계산 결과가 같지 않습니다.' }
+        }
+      }
+    }
+  }
+
   return { valid: true }
 }
 

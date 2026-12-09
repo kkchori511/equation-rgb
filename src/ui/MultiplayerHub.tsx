@@ -116,7 +116,7 @@ export function MultiplayerHub({
   // Hub setup form state
   const [tab, setTab] = useState<'create' | 'join'>(initialTab)
   const [format, setFormat] = useState<MultiFormat>('classroom')
-  const [hostName, setHostName] = useState('방장')
+  const [hostName, setHostName] = useState('')
   const [hostTeam, setHostTeam] = useState('')
   const [mode, setMode] = useState<GameMode>('highschool')
   const [subject, setSubject] = useState<SubjectId>('common-2')
@@ -245,7 +245,7 @@ export function MultiplayerHub({
     await roomApi.createRoom({
       roomCode: code,
       format,
-      hostName,
+      hostName: hostName.trim() || '방장',
       hostTeam,
       hostAlsoPlays: format === 'group' || format === 'duel1v1',
       settings: {
@@ -412,8 +412,9 @@ export function MultiplayerHub({
                   className="text-input"
                   value={hostName}
                   onChange={(e) => setHostName(e.target.value)}
-                  placeholder="예: 김한량"
+                  placeholder="부적절한 이름은 사용하지 마세요"
                 />
+                <span className="name-warning-hint">비속어나 부적절한 이름은 사용하지 마세요.</span>
               </label>
 
               {(format === 'group' || format === 'duel1v1') && (
@@ -621,8 +622,13 @@ export function MultiplayerHub({
                   className="text-input"
                   value={joinName}
                   onChange={(e) => setJoinName(e.target.value)}
-                  placeholder={joinRole === 'broadcaster' ? '전자칠판 중계' : '예: 홍길동'}
+                  placeholder={
+                    joinRole === 'broadcaster' ? '전자칠판 중계' : '부적절한 이름은 사용하지 마세요'
+                  }
                 />
+                {joinRole !== 'broadcaster' && (
+                  <span className="name-warning-hint">비속어나 부적절한 이름은 사용하지 마세요.</span>
+                )}
               </label>
 
               {joinRole === 'player' && (
@@ -1102,11 +1108,14 @@ export function MultiplayerHub({
             )}
           </div>
           <h2>
-            상대에게 출제할 수식 만들기 (
-            {duelCraftMode === 'classic'
-              ? `클래식 ${duelFixedLen}칸`
-              : `${subjects.find((s) => s.id === duelCraftSubject)?.name ?? '고등수학'} ${duelFixedLen}칸`}
-            )
+            <span className="banner-sentence">상대에게 출제할 수식 만들기</span>{' '}
+            <span className="banner-sentence">
+              (
+              {duelCraftMode === 'classic'
+                ? `클래식 ${duelFixedLen}칸`
+                : `${subjects.find((s) => s.id === duelCraftSubject)?.name ?? '고등수학'} ${duelFixedLen}칸`}
+              )
+            </span>
           </h2>
           <p>
             두 참가자 모두{' '}
@@ -1523,7 +1532,11 @@ export function MultiplayerHub({
                       const completedRows = opp.rows.filter(
                         (r) => r.turn !== undefined && r.turn < room.turn,
                       )
-                      const latestRow = completedRows[completedRows.length - 1]
+                      const privateLatest = roomApi.privateOpponentRows[opp.playerId]
+                      const latestRow =
+                        room.format === 'group'
+                          ? privateLatest ?? completedRows[completedRows.length - 1]
+                          : completedRows[completedRows.length - 1]
                       return (
                         <div key={opp.playerId} className="opponent-recent-item">
                           <div className="opponent-recent-head">
@@ -1612,8 +1625,12 @@ export function MultiplayerHub({
                   ? `${room.turn}턴 제출 완료! 위 신호등 결과를 확인하며 다른 참가자를 기다리는 중… (${submittedCount}/${waitingUnsolved.length}명 제출)${unlimitedHint}`
                   : roomApi.submissionNotice
                     ? roomApi.submissionNotice
-                    : waitingForNextRound
-                      ? '현재 라운드가 이미 진행 중입니다. 다음 라운드부터 참여할 수 있습니다.'
+                    : waitingForNextRound ? (
+                        <>
+                          <span className="banner-sentence">현재 라운드가 이미 진행 중입니다.</span>{' '}
+                          <span className="banner-sentence">다음 라운드부터 참여할 수 있습니다.</span>
+                        </>
+                      )
                       : waitingForNextTurn
                         ? `진행 중인 ${room.turn}턴이 끝나면 다음 턴부터 바로 참여할 수 있습니다.`
                         : room.phase === 'playing' && room.lastTurnClosedByTimeout
@@ -1687,13 +1704,19 @@ export function MultiplayerHub({
                         : '다음 판 시작 →'
                 }
                 statusBanner={
-                  waitingBanner
-                    ? waitingBanner
-                    : isDrawResult
-                      ? '같은 턴에 동시 정답으로 비겼습니다. 재대결을 진행해 주세요.'
-                      : isRoundOver
-                        ? '라운드가 종료되었습니다. 정답과 해설을 확인하세요.'
-                        : null
+                  waitingBanner ? (
+                    waitingBanner
+                  ) : isDrawResult ? (
+                    <>
+                      <span className="banner-sentence">같은 턴에 동시 정답으로 비겼습니다.</span>{' '}
+                      <span className="banner-sentence">재대결을 진행해 주세요.</span>
+                    </>
+                  ) : isRoundOver ? (
+                    <>
+                      <span className="banner-sentence">라운드가 종료되었습니다.</span>{' '}
+                      <span className="banner-sentence">정답과 해설을 확인하세요.</span>
+                    </>
+                  ) : null
                 }
               />
             )

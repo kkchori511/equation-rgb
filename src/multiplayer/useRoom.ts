@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GameMode, GuessRow, Puzzle, SubjectId } from '../engine/types'
 import {
   connectRoomTransport,
+  type PrivateOpponentSnapshot,
   type PrivateTurnResult,
   type RoomTransport,
   type TransportKind,
@@ -32,6 +33,7 @@ import type {
   JoinStatus,
   MultiFormat,
   PlayerProgress,
+  PublicGuessRow,
   RoomRole,
   RoomSettings,
   RoomState,
@@ -66,6 +68,8 @@ export interface UseRoomReturn {
   myTurnLocked: boolean
   /** True when the local player has already solved in the current in-progress turn (private until turn closes!) */
   mySolvedThisTurn: boolean
+  /** Private group-mode opponents' latest completed non-solved rows (delivered ONLY to active players, never spectators!) */
+  privateOpponentRows: Record<string, PublicGuessRow>
   /** Clock offset in ms (syncedNow - localNow) for synchronized countdown across devices */
   clockOffsetMs: number
   createRoom: (opts: {
@@ -161,6 +165,8 @@ export function useRoom(): UseRoomReturn {
   const inFlightRef = useRef<InFlightSubmission | null>(null)
   /** Private immediate signal result for the current in-progress turn (never leaked to other players!) */
   const [privateTurnResult, setPrivateTurnResult] = useState<PrivateTurnResult | null>(null)
+  /** Private group-mode opponent recent rows delivered ONLY to active group players (P1-6) */
+  const [privateOpponentSnap, setPrivateOpponentSnap] = useState<PrivateOpponentSnapshot | null>(null)
 
   const transportRef = useRef<RoomTransport | null>(null)
   const roomRef = useRef<RoomState | null>(null)
@@ -328,32 +334,19 @@ export function useRoom(): UseRoomReturn {
 
   const sanitizeForBroadcast = useCallback((state: RoomState): RoomState => {
     const roundEnded = state.phase === 'round-result' || state.phase === 'finished'
-    const isHeadToHead = state.format !== 'classroom'
+    // 1:1 duel & tournament spectators may see all completed prior turns' tokens.
+    // Classroom & group public RoomState strips ALL tokens while playing so spectators NEVER receive hint tokens over the wire (P1-6).
+    const spectatorShowsTokens = state.format === 'duel1v1' || state.format === 'tournament'
     const players: Record<string, PlayerProgress> = {}
     for (const [id, p] of Object.entries(state.players)) {
       const fullRows = vaultRef.current.hostFullRows[id] ?? []
-      // Find index of the single latest completed prior non-solved row for minimal head-to-head broadcast (P2-4)
-      let latestCompletedIdx = -1
-      if (!roundEnded && isHeadToHead) {
-        for (let i = fullRows.length - 1; i >= 0; i--) {
-          const r = fullRows[i]
-          const solved = r.signals.length > 0 && r.signals.every((s) => s === 'green')
-          if (!solved && r.turn !== undefined && r.turn < state.turn) {
-            latestCompletedIdx = i
-            break
-          }
-        }
-      }
       players[id] = {
         ...p,
-        rows: fullRows.map((r, idx) => {
+        rows: fullRows.map((r) => {
           const isSolvedRow = r.signals.length > 0 && r.signals.every((s) => s === 'green')
           const isCompletedPriorTurn = r.turn !== undefined && r.turn < state.turn
           const canRevealTokens =
-            roundEnded ||
-            (!isSolvedRow &&
-              isCompletedPriorTurn &&
-              (state.broadcasterRevealTokens || (isHeadToHead && idx === latestCompletedIdx)))
+            roundEnded || (spectatorShowsTokens && !isSolvedRow && isCompletedPriorTurn)
           return {
             ...(r.reqId ? { reqId: r.reqId } : {}),
             ...(r.turn !== undefined ? { turn: r.turn } : {}),
@@ -373,8 +366,45 @@ export function useRoom(): UseRoomReturn {
       roomRef.current = sanitized
       setRoom(sanitized)
       transportRef.current?.publishState(sanitized)
+
+      // Deliver group-mode opponents' latest completed non-solved row ONLY to active group players (never spectators!) (P1-6)
+      if (next.format === 'group' && next.phase === 'playing') {
+        const latestByPlayer: Record<string, PublicGuessRow> = {}
+        for (const [pid, p] of Object.entries(next.players)) {
+          if (p.role !== 'player' || p.isSeedSlot) continue
+          const fullRows = vaultRef.current.hostFullRows[pid] ?? []
+          for (let i = fullRows.length - 1; i >= 0; i--) {
+            const r = fullRows[i]
+            const solved = r.signals.length > 0 && r.signals.every((s) => s === 'green')
+            if (!solved && r.turn !== undefined && r.turn < next.turn) {
+              latestByPlayer[pid] = {
+                ...(r.reqId ? { reqId: r.reqId } : {}),
+                ...(r.turn !== undefined ? { turn: r.turn } : {}),
+                tokens: r.tokens,
+                signals: r.signals,
+                submittedAt: r.submittedAt,
+              }
+              break
+            }
+          }
+        }
+        const snapPayload: PrivateOpponentSnapshot = {
+          roundId: next.roundId,
+          rowsByPlayer: latestByPlayer,
+        }
+        for (const [pid, p] of Object.entries(next.players)) {
+          if (p.role !== 'player' || p.isSeedSlot || p.left) continue
+          if (pid === myId) {
+            setPrivateOpponentSnap(snapPayload)
+          } else {
+            transportRef.current?.sendPrivateOpponentRows?.(pid, snapPayload)
+          }
+        }
+      } else if (next.phase !== 'playing') {
+        setPrivateOpponentSnap(null)
+      }
     },
-    [sanitizeForBroadcast],
+    [myId, sanitizeForBroadcast],
   )
 
   const applyHostMutation = useCallback(
@@ -454,6 +484,11 @@ export function useRoom(): UseRoomReturn {
         // Private immediate signal result listener (only receives messages addressed to myId!)
         tr.onPrivateResult?.((res) => {
           setPrivateTurnResult(res)
+        })
+
+        // Private group-mode opponent rows listener (only delivered to active group players, never spectators!)
+        tr.onPrivateOpponentRows?.((snap) => {
+          setPrivateOpponentSnap(snap)
         })
 
         // Round-trip clock sync response for LAN/local transports (P1-2)
@@ -1125,6 +1160,14 @@ export function useRoom(): UseRoomReturn {
       (room.turnSubmittedIds.includes(myId) || mySubmitting || Boolean(activePrivateRow)),
   )
 
+  const privateOpponentRows: Record<string, PublicGuessRow> =
+    room &&
+    room.phase === 'playing' &&
+    privateOpponentSnap &&
+    privateOpponentSnap.roundId === room.roundId
+      ? privateOpponentSnap.rowsByPlayer
+      : {}
+
   return {
     room,
     transportKind,
@@ -1140,6 +1183,7 @@ export function useRoom(): UseRoomReturn {
     mySubmitting,
     myTurnLocked,
     mySolvedThisTurn,
+    privateOpponentRows,
     clockOffsetMs,
     createRoom,
     joinRoom,

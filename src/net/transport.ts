@@ -42,7 +42,7 @@ export function isFirebaseConfigured(): boolean {
 let cachedApp: FirebaseApp | null = null
 let cachedDb: Database | null = null
 
-function getFirebaseDb(): Database | null {
+export function getFirebaseDb(): Database | null {
   const cfg = getFirebaseEnvConfig()
   if (!cfg) return null
   if (!cachedApp) {
@@ -71,6 +71,11 @@ export interface PrivateTurnResult {
   submittedAt: number
 }
 
+export interface PrivateOpponentSnapshot {
+  roundId: string
+  rowsByPlayer: Record<string, import('../multiplayer/types').PublicGuessRow>
+}
+
 export interface RoomTransport {
   readonly kind: TransportKind
   readonly roomCode: string
@@ -80,6 +85,8 @@ export interface RoomTransport {
   sendAction(type: string, payload: unknown): void
   /** Host sends a private immediate grading result ONLY to the submitting player */
   sendPrivateResult?(targetPlayerId: string, result: PrivateTurnResult): void
+  /** Host sends private completed-turn opponent rows ONLY to active group-mode players (never spectators!) */
+  sendPrivateOpponentRows?(targetPlayerId: string, snapshot: PrivateOpponentSnapshot): void
   /** Host responds to a client clock_ping ONLY to that client */
   sendClockPong?(targetPlayerId: string, payload: { t0: number; hostNow: number }): void
   /** Subscribe to authoritative state snapshots (for players & broadcaster) */
@@ -88,6 +95,8 @@ export interface RoomTransport {
   onAction(handler: (msg: TransportMessage) => void): () => void
   /** Subscribe to private immediate grading results addressed to this client */
   onPrivateResult?(handler: (result: PrivateTurnResult) => void): () => void
+  /** Subscribe to private group-mode opponent rows addressed to this active player */
+  onPrivateOpponentRows?(handler: (snapshot: PrivateOpponentSnapshot) => void): () => void
   /** Subscribe to host clock_pong responses addressed to this client */
   onClockPong?(handler: (payload: { t0: number; hostNow: number }) => void): () => void
   /** Subscribe to presence changes (online/offline map for host) */
@@ -137,6 +146,7 @@ function createFirebaseTransport(
     // Clear stale inbox and stale private results on room creation
     void remove(inboxRef)
     void remove(ref(db, `rooms/${code}/privateResults`))
+    void remove(ref(db, `rooms/${code}/privateOpponents`))
   }
 
   return {
@@ -153,6 +163,12 @@ function createFirebaseTransport(
       void set(
         ref(db, `rooms/${code}/privateResults/${targetPlayerId}`),
         stripUndefinedDeep(result),
+      )
+    },
+    sendPrivateOpponentRows(targetPlayerId, snapshot) {
+      void set(
+        ref(db, `rooms/${code}/privateOpponents/${targetPlayerId}`),
+        stripUndefinedDeep(snapshot),
       )
     },
     onState(handler) {
@@ -182,6 +198,17 @@ function createFirebaseTransport(
         const val = snap.val() as PrivateTurnResult | null
         if (val && val.reqId && Array.isArray(val.signals)) {
           handler(val)
+        }
+      })
+      unsubs.push(unsub)
+      return unsub
+    },
+    onPrivateOpponentRows(handler) {
+      const myOppRef = ref(db, `rooms/${code}/privateOpponents/${senderId}`)
+      const unsub = onValue(myOppRef, (snap) => {
+        const val = snap.val() as PrivateOpponentSnapshot | null
+        if (val && typeof val.roundId === 'string') {
+          handler({ roundId: val.roundId, rowsByPlayer: val.rowsByPlayer ?? {} })
         }
       })
       unsubs.push(unsub)
@@ -220,6 +247,7 @@ function createLocalBroadcastTransport(
   const stateListeners = new Set<(state: unknown) => void>()
   const actionListeners = new Set<(msg: TransportMessage) => void>()
   const privateResultListeners = new Set<(result: PrivateTurnResult) => void>()
+  const privateOpponentListeners = new Set<(snapshot: PrivateOpponentSnapshot) => void>()
   const clockPongListeners = new Set<(payload: { t0: number; hostNow: number }) => void>()
   const presenceListeners = new Set<(presence: Record<string, { online: boolean; ts: number }>) => void>()
   const presenceMap: Record<string, { online: boolean; ts: number }> = {
@@ -252,6 +280,10 @@ function createLocalBroadcastTransport(
       } else if (msg.type === 'private_result') {
         if (msg.targetId === senderId && msg.payload) {
           for (const fn of privateResultListeners) fn(msg.payload as PrivateTurnResult)
+        }
+      } else if (msg.type === 'private_opponent') {
+        if (msg.targetId === senderId && msg.payload) {
+          for (const fn of privateOpponentListeners) fn(msg.payload as PrivateOpponentSnapshot)
         }
       } else if (msg.type === 'clock_pong') {
         if (msg.targetId === senderId && msg.payload) {
@@ -292,6 +324,15 @@ function createLocalBroadcastTransport(
         ts: Date.now(),
       } satisfies TransportMessage)
     },
+    sendPrivateOpponentRows(targetPlayerId, snapshot) {
+      bc?.postMessage({
+        type: 'private_opponent',
+        senderId,
+        targetId: targetPlayerId,
+        payload: snapshot,
+        ts: Date.now(),
+      } satisfies TransportMessage)
+    },
     sendClockPong(targetPlayerId, payload) {
       bc?.postMessage({
         type: 'clock_pong',
@@ -312,6 +353,10 @@ function createLocalBroadcastTransport(
     onPrivateResult(handler) {
       privateResultListeners.add(handler)
       return () => privateResultListeners.delete(handler)
+    },
+    onPrivateOpponentRows(handler) {
+      privateOpponentListeners.add(handler)
+      return () => privateOpponentListeners.delete(handler)
     },
     onClockPong(handler) {
       clockPongListeners.add(handler)
@@ -381,6 +426,7 @@ async function tryLanWebSocketTransport(
     const stateListeners = new Set<(state: unknown) => void>()
     const actionListeners = new Set<(msg: TransportMessage) => void>()
     const privateResultListeners = new Set<(result: PrivateTurnResult) => void>()
+    const privateOpponentListeners = new Set<(snapshot: PrivateOpponentSnapshot) => void>()
     const clockPongListeners = new Set<(payload: { t0: number; hostNow: number }) => void>()
     const presenceListeners = new Set<(presence: Record<string, { online: boolean; ts: number }>) => void>()
     let latestPresence: Record<string, { online: boolean; ts: number }> | null = null
@@ -398,6 +444,10 @@ async function tryLanWebSocketTransport(
           } else if (msg.type === 'private_result') {
             if (msg.targetId === senderId && msg.payload) {
               for (const fn of privateResultListeners) fn(msg.payload as PrivateTurnResult)
+            }
+          } else if (msg.type === 'private_opponent') {
+            if (msg.targetId === senderId && msg.payload) {
+              for (const fn of privateOpponentListeners) fn(msg.payload as PrivateOpponentSnapshot)
             }
           } else if (msg.type === 'clock_pong') {
             if (msg.targetId === senderId && msg.payload) {
@@ -440,6 +490,19 @@ async function tryLanWebSocketTransport(
             )
           }
         },
+        sendPrivateOpponentRows(targetPlayerId, snapshot) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'private_opponent',
+                senderId,
+                targetId: targetPlayerId,
+                payload: snapshot,
+                ts: Date.now(),
+              }),
+            )
+          }
+        },
         sendClockPong(targetPlayerId, payload) {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
@@ -464,6 +527,10 @@ async function tryLanWebSocketTransport(
         onPrivateResult(handler) {
           privateResultListeners.add(handler)
           return () => privateResultListeners.delete(handler)
+        },
+        onPrivateOpponentRows(handler) {
+          privateOpponentListeners.add(handler)
+          return () => privateOpponentListeners.delete(handler)
         },
         onClockPong(handler) {
           clockPongListeners.add(handler)

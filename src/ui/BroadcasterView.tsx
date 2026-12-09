@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Eye, EyeOff, Trophy, Timer, Users, Radio, Award, LayoutGrid, Rows3 } from 'lucide-react'
+import { Trophy, Timer, Users, Radio, Award, LayoutGrid, Rows3 } from 'lucide-react'
 import { aggregateClassStandings } from '../multiplayer/tournament'
 import { getWaitingTurnTargets } from '../multiplayer/turnEngine'
 import { resolveSlotPlayerId } from '../multiplayer/useRoom'
@@ -34,7 +34,6 @@ export function BroadcasterView({
   room,
   isHost,
   clockOffsetMs = 0,
-  onToggleReveal,
   onStartNextRound,
   onForceRevealTurn,
   onEndRound,
@@ -102,7 +101,11 @@ export function BroadcasterView({
           : showSolvedPublicly && p.solveRank === 3
             ? '🥉'
             : null
-    const sliceCount = isArena || !summaryMode ? 6 : 2
+    const roundEnded = room.phase === 'round-result' || room.phase === 'finished'
+    // 1:1 duel & tournament spectators see completed-turn numbers/tokens; classroom & group hide tokens during play to prevent hints
+    const allowSpectatorTokens =
+      roundEnded || room.format === 'duel1v1' || room.format === 'tournament'
+    const sliceCount = isArena || room.format === 'duel1v1' || !summaryMode ? 6 : 2
     const visibleRows = p.rows
       .filter((r) => !(room.phase === 'playing' && r.turn === room.turn))
       .slice(-sliceCount)
@@ -148,7 +151,7 @@ export function BroadcasterView({
                     token={r.tokens?.[cIdx]}
                     signal={sig}
                     compact
-                    hiddenToken={!room.broadcasterRevealTokens || !r.tokens}
+                    hiddenToken={!allowSpectatorTokens || !r.tokens}
                   />
                 ))}
               </div>
@@ -306,7 +309,7 @@ export function BroadcasterView({
         </div>
 
         <div className="bc-controls">
-          {room.format !== 'tournament' && (
+          {room.format !== 'tournament' && room.format !== 'duel1v1' && (
             <button
               type="button"
               className="btn-ghost btn-sm"
@@ -314,12 +317,6 @@ export function BroadcasterView({
             >
               {summaryMode ? <Rows3 size={15} /> : <LayoutGrid size={15} />}
               {summaryMode ? '상세 이력' : '요약 보기'}
-            </button>
-          )}
-          {isHost && onToggleReveal && (
-            <button type="button" className="btn-ghost btn-sm" onClick={onToggleReveal}>
-              {room.broadcasterRevealTokens ? <Eye size={15} /> : <EyeOff size={15} />}
-              {room.broadcasterRevealTokens ? '수식 공개 중' : '신호등만 표시'}
             </button>
           )}
           {isHost && room.phase === 'playing' && onForceRevealTurn && (

@@ -3484,3 +3484,390 @@ button:disabled {
   text-align: center;
   padding: 4px 0;
 }
+
+/* ---------- v1.5.0 Record Modes, Leaderboard & Korean Line-Wrap Polish ---------- */
+
+.classic-action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.classic-record-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.record-mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1.5px solid #dbe5f4;
+  background: #f8fbff;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.record-mode-btn:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(7, 88, 255, 0.08);
+}
+
+.record-mode-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.record-mode-main > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.record-mode-main strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.record-mode-main small {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  word-break: keep-all;
+}
+
+.record-mode-badge {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  background: #e8f1ff;
+  color: var(--blue);
+  white-space: nowrap;
+}
+
+.record-mode-badge.gold {
+  background: #fef3c7;
+  color: #9a6700;
+}
+
+.name-warning-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #b45309;
+  line-height: 1.4;
+  word-break: keep-all;
+}
+
+.record-result-card {
+  gap: 14px;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.result-summary-text {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text);
+  text-align: center;
+  word-break: keep-all;
+  text-wrap: balance;
+}
+
+.record-submit-box {
+  width: 100%;
+  background: #f8fbff;
+  border: 1.5px solid #dbe5f4;
+  border-radius: 16px;
+  padding: 14px;
+  text-align: left;
+}
+
+.record-name-field {
+  margin: 0;
+  width: 100%;
+}
+
+.record-submit-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.record-submit-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.record-submit-row .btn-primary {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.record-submitted-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #15803d;
+  font-size: 14px;
+  font-weight: 800;
+  padding: 4px 0;
+  text-align: center;
+  word-break: keep-all;
+}
+
+.leaderboard-panel {
+  width: 100%;
+  background: #ffffff;
+  border: 1.5px solid var(--border);
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+
+.leaderboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.leaderboard-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.leaderboard-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.leaderboard-source.firebase {
+  background: #e8f1ff;
+  color: var(--blue);
+}
+
+.leaderboard-source.local {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.leaderboard-empty {
+  margin: 0;
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  background: #f8fafc;
+  border-radius: 12px;
+  word-break: keep-all;
+  text-wrap: balance;
+}
+
+.leaderboard-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.leaderboard-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 13px;
+}
+
+.leaderboard-row.rank-1 {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border-color: #f59e0b;
+}
+
+.leaderboard-row.rank-2 {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.leaderboard-row.rank-3 {
+  background: #fff7ed;
+  border-color: #fb923c;
+}
+
+.leaderboard-row.highlighted {
+  box-shadow: 0 0 0 2px rgba(7, 88, 255, 0.3);
+  border-color: var(--blue);
+}
+
+.lb-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.leaderboard-row.rank-1 .lb-rank {
+  background: #f59e0b;
+  color: #ffffff;
+}
+
+.leaderboard-row.rank-2 .lb-rank {
+  background: #64748b;
+  color: #ffffff;
+}
+
+.leaderboard-row.rank-3 .lb-rank {
+  background: #ea580c;
+  color: #ffffff;
+}
+
+.lb-name {
+  font-weight: 800;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-metric {
+  font-weight: 900;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lb-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.leaderboard-modal {
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-backdrop {
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.modal-card {
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+}
+
+/* Global Korean typography & orphan-word prevention */
+.app-shell {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.signal-grid,
+.solved-equation,
+.bc-reveal-text,
+.math-eq,
+code {
+  word-break: normal;
+}
+
+.status-banner,
+.solved-head strong,
+.solved-head span,
+.waiting-room-card h2,
+.waiting-room-card p,
+.craft-card h2,
+.craft-card > p,
+.hub-title,
+.hub-sub,
+.forfeit-warning-box,
+.modal-title,
+.sig-modal-desc,
+.craft-hint,
+.craft-warning-note,
+.classic-live-check,
+.bc-turn-banner,
+.bc-status-banner {
+  text-wrap: balance;
+}
+
+.status-banner {
+  text-align: center;
+  line-height: 1.5;
+}
+
+.banner-sentence {
+  display: inline;
+}
+
+@media (max-width: 640px) {
+  .banner-sentence {
+    display: block;
+  }
+
+  .record-submit-row {
+    flex-direction: column;
+  }
+
+  .record-submit-row .btn-primary {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .leaderboard-row {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .lb-sub {
+    grid-column: 2 / 4;
+    font-size: 11px;
+  }
+}

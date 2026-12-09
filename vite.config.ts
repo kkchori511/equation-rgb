@@ -83,7 +83,11 @@ function lanRelayPlugin(): Plugin {
                   other.send(text)
                 }
               }
-            } else if (parsedType === 'private_result' || parsedType === 'clock_pong') {
+            } else if (
+              parsedType === 'private_result' ||
+              parsedType === 'private_opponent' ||
+              parsedType === 'clock_pong'
+            ) {
               // Host-to-single-client private delivery (never broadcast to other participants!)
               if (currentRoom.host !== ws || !parsedTargetId) return
               for (const [other, info] of currentRoom.peers.entries()) {

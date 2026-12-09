@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Lightbulb, Sparkles, CheckCircle2, Timer, Info, ChevronDown, ChevronUp } from 'lucide-react'
 import { computeKeypadSignals, normalizeClassicToken } from '../engine/signal'
 import type { GameMode, GuessRow, SubjectId, TokenKeyGroup } from '../engine/types'
@@ -48,7 +48,7 @@ interface PlayBoardProps {
   onSubmitGuess: (tokens: string[]) => void
   onNextPuzzle?: () => void
   nextLabel?: string
-  statusBanner?: string | null
+  statusBanner?: ReactNode
 }
 
 function formatClock(sec: number): string {

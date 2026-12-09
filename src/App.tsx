@@ -35,6 +35,7 @@ import {
   normalizeElapsedMs,
   saveBestTimeAttackMs,
   submitLeaderboardEntry,
+  syncUnsyncedLocalEntries,
   type LeaderboardMode,
   type LeaderboardSource,
 } from './net/leaderboard'
@@ -134,6 +135,12 @@ export function App() {
   }, [])
 
   useEffect(() => clearTaAdvanceTimer, [clearTaAdvanceTimer])
+
+  // On app load, automatically sync any previously local-only leaderboard records to the shared cloud TOP 10
+  useEffect(() => {
+    void syncUnsyncedLocalEntries('challenge10m')
+    void syncUnsyncedLocalEntries('timeattack3')
+  }, [])
 
   const resetRecordSubmission = useCallback((newRunId: string) => {
     activeRunIdRef.current = newRunId

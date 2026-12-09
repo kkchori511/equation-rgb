@@ -33,9 +33,29 @@ const CLOUD_READ_TIMEOUT_MS = 4000
 
 const LOCAL_LEGACY_PREFIX = 'equation-rgb:leaderboard:v1:'
 const LOCAL_ITEM_PREFIX = 'equation-rgb:lb-item:v2:'
+const LOCAL_SYNCED_PREFIX = 'equation-rgb:lb-synced:v1:'
 const LOCAL_CHANGE_EVENT = 'equation-rgb:leaderboard-local-change'
+const RTDB_LEADERBOARD_ROOT = 'rooms/_leaderboards'
 const SAVED_PLAYER_NAME_KEY = 'equation-rgb:solo-player-name'
 const BEST_TIMEATTACK_KEY = 'equation-rgb:best-ta3-ms'
+
+const syncingModes = new Set<LeaderboardMode>()
+
+function isEntrySynced(mode: LeaderboardMode, id: string): boolean {
+  try {
+    return localStorage.getItem(`${LOCAL_SYNCED_PREFIX}${mode}:${id}`) === '1'
+  } catch {
+    return false
+  }
+}
+
+function markEntrySynced(mode: LeaderboardMode, id: string): void {
+  try {
+    localStorage.setItem(`${LOCAL_SYNCED_PREFIX}${mode}:${id}`, '1')
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /** Format elapsed ms to centiseconds (mm:ss.cc) so display precision matches ranking precision */
 export function formatElapsedPrecision(ms: number): string {
@@ -311,7 +331,7 @@ export function subscribeLeaderboard(
       ? window.setTimeout(enableLocalFallback, CLOUD_READ_TIMEOUT_MS)
       : null
 
-  const boardRef = ref(db, `leaderboards/${mode}`)
+  const boardRef = ref(db, `${RTDB_LEADERBOARD_ROOT}/${mode}`)
   const unsub = onValue(
     boardRef,
     (snap) => {
@@ -323,11 +343,14 @@ export function subscribeLeaderboard(
         window.removeEventListener('storage', onStorage)
         window.removeEventListener(LOCAL_CHANGE_EVENT, onLocalCustom)
       }
+      const cloudEntries = parseSnapshotEntries(mode, snap.val())
       onChange({
-        entries: parseSnapshotEntries(mode, snap.val()),
+        entries: cloudEntries,
         source: 'firebase',
         loading: false,
       })
+      // Automatically upload any previously saved local records into the shared cloud TOP 10
+      void syncUnsyncedLocalEntries(mode)
     },
     () => {
       if (readTimeout !== null) window.clearTimeout(readTimeout)
@@ -360,6 +383,47 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       },
     )
   })
+}
+
+/**
+ * Automatically merge any previously local-only leaderboard entries into the shared Firebase TOP 10.
+ * Idempotent via per-entry synced flag + ID deduplication in sortLeaderboard.
+ */
+export async function syncUnsyncedLocalEntries(mode: LeaderboardMode): Promise<number> {
+  if (syncingModes.has(mode)) return 0
+  const db = getFirebaseDb()
+  if (!db) return 0
+
+  const unsynced = loadLocalLeaderboard(mode).filter((entry) => !isEntrySynced(mode, entry.id))
+  if (unsynced.length === 0) return 0
+
+  syncingModes.add(mode)
+  try {
+    const boardRef = ref(db, `${RTDB_LEADERBOARD_ROOT}/${mode}`)
+    const tx = await withTimeout(
+      runTransaction(boardRef, (current) => {
+        const existing = parseSnapshotEntries(mode, current)
+        const merged = sortLeaderboard(mode, [...existing, ...unsynced], LEADERBOARD_TOP_LIMIT)
+        return merged.map((item) =>
+          unsynced.some((u) => u.id === item.id) && !item.createdAt
+            ? { ...item, createdAt: serverTimestamp() }
+            : item,
+        )
+      }),
+      CLOUD_WRITE_TIMEOUT_MS,
+    )
+    if (tx.committed) {
+      for (const entry of unsynced) {
+        markEntrySynced(mode, entry.id)
+      }
+      return unsynced.length
+    }
+    return 0
+  } catch {
+    return 0
+  } finally {
+    syncingModes.delete(mode)
+  }
 }
 
 export async function submitLeaderboardEntry(params: {
@@ -419,7 +483,7 @@ export async function submitLeaderboardEntry(params: {
   const db = getFirebaseDb()
   if (db) {
     try {
-      const boardRef = ref(db, `leaderboards/${params.mode}`)
+      const boardRef = ref(db, `${RTDB_LEADERBOARD_ROOT}/${params.mode}`)
       // Atomic Top-10-only transaction: never exposes or retains 11th+ entries in public RTDB (P1-5)
       const tx = await withTimeout(
         runTransaction(boardRef, (current) => {
@@ -436,6 +500,7 @@ export async function submitLeaderboardEntry(params: {
         CLOUD_WRITE_TIMEOUT_MS,
       )
       if (tx.committed) {
+        markEntrySynced(params.mode, entry.id)
         const finalList = parseSnapshotEntries(params.mode, tx.snapshot.val())
         const included = finalList.some((item) => item.id === entry.id)
         return { entry, source: 'firebase', topTenIncluded: included }
